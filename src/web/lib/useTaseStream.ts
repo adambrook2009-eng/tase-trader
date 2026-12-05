@@ -116,6 +116,27 @@ function reducer(state: StreamState, action: Action): StreamState {
   }
 }
 
+/** Minimal WebSocket surface, implemented by the browser WebSocket and by the standalone LocalSocket. */
+export interface SocketLike {
+  readonly readyState: number;
+  onopen: (() => void) | null;
+  onmessage: ((ev: { data: string }) => void) | null;
+  onclose: (() => void) | null;
+  send(data: string): void;
+  close(): void;
+}
+
+const OPEN = 1;
+
+async function openSocket(): Promise<SocketLike> {
+  if (__STANDALONE__) {
+    const { LocalSocket } = await import('./localSocket');
+    return new LocalSocket();
+  }
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  return new WebSocket(`${proto}://${location.host}/ws`) as unknown as SocketLike;
+}
+
 type Pending = { resolve: (r: Response) => void; timer: ReturnType<typeof setTimeout> };
 export interface Response<T = unknown> {
   ok: boolean;
@@ -126,7 +147,7 @@ type Outgoing = ClientMessage extends infer M ? (M extends { requestId: string }
 
 export function useTaseStream() {
   const [state, dispatch] = useReducer(reducer, initial);
-  const wsRef = useRef<WebSocket | null>(null);
+  const wsRef = useRef<SocketLike | null>(null);
   const pending = useRef(new Map<string, Pending>());
   const seq = useRef(0);
 
@@ -135,17 +156,20 @@ export function useTaseStream() {
     let retry = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
 
-    const connect = () => {
+    const connect = async () => {
       dispatch({ type: 'status', status: 'connecting' });
-      const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-      const ws = new WebSocket(`${proto}://${location.host}/ws`);
+      const ws = await openSocket();
+      if (disposed) {
+        ws.close();
+        return;
+      }
       wsRef.current = ws;
       ws.onopen = () => {
         retry = 0;
         dispatch({ type: 'status', status: 'open' });
       };
       ws.onmessage = (ev) => {
-        const msg = JSON.parse(ev.data as string) as ServerMessage;
+        const msg = JSON.parse(ev.data) as ServerMessage;
         if (msg.type === 'response') {
           const p = pending.current.get(msg.requestId);
           if (p) {
@@ -161,10 +185,10 @@ export function useTaseStream() {
         dispatch({ type: 'status', status: 'closed' });
         if (disposed) return;
         retry = Math.min(retry + 1, 5);
-        timer = setTimeout(connect, retry * 1000);
+        timer = setTimeout(() => void connect(), retry * 1000);
       };
     };
-    connect();
+    void connect();
     return () => {
       disposed = true;
       if (timer) clearTimeout(timer);
@@ -174,7 +198,7 @@ export function useTaseStream() {
 
   const request = useCallback(<T,>(msg: Outgoing): Promise<Response<T>> => {
     const ws = wsRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN) return Promise.resolve({ ok: false, error: 'Not connected' });
+    if (!ws || ws.readyState !== OPEN) return Promise.resolve({ ok: false, error: 'Not connected' });
     const requestId = `r${++seq.current}`;
     return new Promise((resolve) => {
       const timer = setTimeout(() => {

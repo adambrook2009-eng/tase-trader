@@ -8,6 +8,20 @@ It runs **out of the box with no data feed**. A built-in TACT-style simulator, w
 
 ---
 
+## Live demo
+
+**https://adambrook2009-eng.github.io/tase-trader/**
+
+The demo runs entirely in your browser: the simulator, order management, risk checks and portfolio all run in the page, with no server. Reloading the page resets the account.
+
+To publish an update to the demo:
+
+```bash
+npm run deploy:pages     # builds the browser version and pushes it to the gh-pages branch
+```
+
+To try the browser version locally, run `npm run dev:pages`.
+
 ## Quick start
 
 ```bash

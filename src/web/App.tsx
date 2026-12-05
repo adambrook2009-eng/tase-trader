@@ -83,6 +83,7 @@ export function App() {
         />
       </main>
       <footer className="footer muted tiny">
+        {__STANDALONE__ ? 'Standalone demo — the exchange simulator runs entirely in your browser; reloading resets the account. ' : ''}
         {state.feed?.connection === 'SIMULATED' ? 'SIMULATED market data — synthetic prices, not real TASE quotes. ' : ''}
         Tax figures are estimates, not tax advice. · {state.feed?.brokerName}
       </footer>
