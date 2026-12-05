@@ -1,0 +1,92 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Blotter } from './components/Blotter';
+import { InstrumentPanel } from './components/InstrumentPanel';
+import { OrderTicket } from './components/OrderTicket';
+import { Toasts, type Toast } from './components/Toasts';
+import { TopBar } from './components/TopBar';
+import { Watchlist } from './components/Watchlist';
+import { useTaseStream } from './lib/useTaseStream';
+
+let localToastSeq = 0;
+
+export function App() {
+  const { state, request, dismissAlert } = useTaseStream();
+  const [selected, setSelected] = useState('TEVA');
+  const [localToasts, setLocalToasts] = useState<Toast[]>([]);
+
+  useEffect(() => {
+    if (state.instruments.length && !state.instruments.some((i) => i.symbol === selected)) setSelected(state.instruments[0]!.symbol);
+  }, [state.instruments, selected]);
+
+  const instrument = state.instruments.find((i) => i.symbol === selected);
+  const quote = state.quotes[selected];
+  const position = state.portfolio?.positions.find((p) => p.symbol === selected);
+
+  const notify = useCallback((ok: boolean, title: string, message: string) => {
+    const id = `L${++localToastSeq}`;
+    setLocalToasts((t) => [...t, { id, level: ok ? 'success' : 'error', title, message }]);
+  }, []);
+
+  const dismiss = useCallback(
+    (id: string) => {
+      if (id.startsWith('L')) setLocalToasts((t) => t.filter((x) => x.id !== id));
+      else dismissAlert(id);
+    },
+    [dismissAlert],
+  );
+
+  const toasts = useMemo<Toast[]>(() => [...state.alerts.map((a) => ({ id: a.id, level: a.level, title: a.symbol ? `${a.title} · ${a.symbol}` : a.title, message: a.message })), ...localToasts], [state.alerts, localToasts]);
+
+  const cancel = async (orderId: string) => {
+    const r = await request({ type: 'cancelOrder', orderId });
+    if (!r.ok) notify(false, 'Cancel failed', r.error ?? 'Unknown error');
+  };
+
+  const shock = async (pct: number) => {
+    const r = await request({ type: 'simShock', symbol: selected, pct });
+    if (!r.ok) notify(false, 'Shock failed', r.error ?? 'Unknown error');
+  };
+
+  return (
+    <div className="app">
+      <TopBar session={state.session} feed={state.feed} indices={state.indices} status={state.status} />
+      {state.status !== 'open' && (
+        <div className="conn-banner">{state.status === 'connecting' ? 'Connecting to market stream…' : 'Disconnected — reconnecting…'}</div>
+      )}
+      <main className="layout">
+        <Watchlist instruments={state.instruments} quotes={state.quotes} selected={selected} onSelect={setSelected} />
+        <InstrumentPanel
+          instrument={instrument}
+          quote={quote}
+          history={state.history[selected] ?? []}
+          session={state.session}
+          simulator={state.feed?.brokerMode === 'SIMULATOR'}
+          onShock={shock}
+        />
+        <OrderTicket
+          instrument={instrument}
+          quote={quote}
+          session={state.session}
+          buyingPower={state.portfolio?.buyingPower ?? 0}
+          positionQty={position?.qty ?? 0}
+          taxRate={state.feed?.taxRate ?? 0.25}
+          request={request}
+          onResult={(ok, msg) => notify(ok, ok ? 'Order sent' : 'Order rejected', msg)}
+        />
+        <Blotter
+          orders={state.orders}
+          fills={state.fills}
+          portfolio={state.portfolio}
+          instruments={state.instruments}
+          onCancel={cancel}
+          onSelect={setSelected}
+        />
+      </main>
+      <footer className="footer muted tiny">
+        {state.feed?.connection === 'SIMULATED' ? 'SIMULATED market data — synthetic prices, not real TASE quotes. ' : ''}
+        Tax figures are estimates, not tax advice. · {state.feed?.brokerName}
+      </footer>
+      <Toasts toasts={toasts} onDismiss={dismiss} />
+    </div>
+  );
+}
