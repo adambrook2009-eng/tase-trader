@@ -78,10 +78,10 @@ export function App() {
         <InstrumentPanel
           instrument={instrument}
           quote={quote}
-          history={state.history[selected] ?? []}
           session={state.session}
           simulator={state.feed?.brokerMode === 'SIMULATOR'}
           onShock={shock}
+          request={request}
         />
         <OrderTicket
           instrument={instrument}

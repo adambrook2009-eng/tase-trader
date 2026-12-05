@@ -81,6 +81,12 @@ export function parseClientMessage(raw: string): ClientMessage {
     }
     case 'ping':
       return { type: 'ping', requestId };
+    case 'getBars': {
+      const symbol = String(x.symbol ?? '').trim().toUpperCase();
+      if (!symbol) throw new ProtocolError('symbol is required');
+      const since = optNum(x.since, 'since');
+      return { type: 'getBars', requestId, symbol, ...(since !== undefined ? { since } : {}) };
+    }
     default:
       throw new ProtocolError(`Unknown message type "${x.type}"`);
   }
@@ -135,6 +141,11 @@ export function handleRawMessage(deps: SessionDeps, raw: string): ServerMessage 
         return { type: 'response', requestId, ok: true };
       case 'ping':
         return { type: 'response', requestId, ok: true, data: { ts: Date.now() } };
+      case 'getBars': {
+        const bars = deps.feed.getBars(msg.symbol, msg.since);
+        if (!bars) throw new ProtocolError(`Unknown symbol ${msg.symbol}`);
+        return { type: 'response', requestId, ok: true, data: bars };
+      }
       default:
         throw new ProtocolError('Unsupported message');
     }

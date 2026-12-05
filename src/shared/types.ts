@@ -176,6 +176,26 @@ export interface TickPoint {
   a?: boolean;
 }
 
+/** OHLCV candle. Intraday: t = epoch ms of the minute start. Daily: t = Date.UTC of the trading date. */
+export interface Bar {
+  t: number;
+  o: number;
+  h: number;
+  l: number;
+  c: number;
+  v: number;
+}
+
+export interface BarsResponse {
+  symbol: string;
+  /** 1-minute bars (recent sessions); only bars with t >= `since` when `since` was given */
+  intraday: Bar[];
+  /** Completed trading days (today's bar is built from the live quote); omitted when `since` was given */
+  daily?: Bar[];
+  /** History before the simulator start is synthetic */
+  syntheticBefore: number;
+}
+
 // ─── Orders & executions ────────────────────────────────────────────────────
 
 export type Side = 'BUY' | 'SELL';
@@ -357,4 +377,5 @@ export type ClientMessage =
   | { type: 'previewOrder'; requestId: string; order: OrderRequest }
   | { type: 'cancelOrder'; requestId: string; orderId: string }
   | { type: 'simShock'; requestId: string; symbol: string; pct: number }
+  | { type: 'getBars'; requestId: string; symbol: string; since?: number }
   | { type: 'ping'; requestId: string };

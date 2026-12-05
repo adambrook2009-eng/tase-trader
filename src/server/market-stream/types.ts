@@ -1,5 +1,6 @@
 import type {
   Alert,
+  BarsResponse,
   ConnectionMode,
   HaltStatus,
   IndexQuote,
@@ -42,6 +43,8 @@ export interface MarketDataFeed {
   getIndices(): IndexQuote[];
   getHistory(symbol: string): TickPoint[];
   getHalt(symbol: string): HaltStatus | null;
+  /** Candles for charting (undefined for unknown symbols) */
+  getBars(symbol: string, since?: number): BarsResponse | undefined;
   /** Phase of one instrument (falls back to the market phase for unknown symbols). */
   getPhase(symbol: string): TradingPhase;
   on<K extends keyof MarketFeedEvents>(event: K, fn: (...args: MarketFeedEvents[K]) => void): () => void;

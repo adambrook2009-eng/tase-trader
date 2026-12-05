@@ -1,20 +1,21 @@
-import type { Instrument, Quote, SessionState, TickPoint } from '../../shared/types';
+import type { Instrument, Quote, SessionState } from '../../shared/types';
 import { END_OF_DAY_HALT } from '../../shared/types';
 import { displayStep, fmtCompact, fmtCountdown, fmtIls, fmtPct, fmtPrice, fmtQty, PHASE_LABEL, pxFormatter, signClass, unitLabel } from '../lib/format';
+import type { Response } from '../lib/useTaseStream';
+import { TradingChart } from './chart/TradingChart';
 
 const GROUP_LABEL = { A: 'opening group A', B: 'opening group B', BOND: 'bonds (opening 09:55–09:56)' } as const;
-import { PriceChart } from './PriceChart';
 
 interface Props {
   instrument: Instrument | undefined;
   quote: Quote | undefined;
-  history: TickPoint[];
   session: SessionState | null;
   simulator: boolean;
   onShock: (pct: number) => void;
+  request: <T>(msg: { type: 'getBars'; symbol: string; since?: number }) => Promise<Response<T>>;
 }
 
-export function InstrumentPanel({ instrument, quote, history, session, simulator, onShock }: Props) {
+export function InstrumentPanel({ instrument, quote, session, simulator, onShock, request }: Props) {
   if (!instrument || !quote) return <section className="panel center-panel muted">Select an instrument</section>;
   const px = pxFormatter(instrument);
   const maxQty = Math.max(1, ...quote.depth.bids.map((l) => l.qty), ...quote.depth.asks.map((l) => l.qty));
@@ -74,7 +75,7 @@ export function InstrumentPanel({ instrument, quote, history, session, simulator
         </div>
       )}
 
-      <PriceChart points={history} prevClose={quote.prevClose} fmt={px} />
+      <TradingChart instrument={instrument} quote={quote} session={session} request={request} />
 
       <div className="center-bottom">
         <div className="book">

@@ -3,7 +3,7 @@
  * Verify it speaks the same protocol as the WebSocket server.
  */
 import { afterAll, describe, expect, it } from 'vitest';
-import type { Order, ServerMessage } from '../src/shared/types';
+import type { BarsResponse, Order, ServerMessage } from '../src/shared/types';
 import { LocalSocket } from '../src/web/lib/localSocket';
 
 const sockets: LocalSocket[] = [];
@@ -43,6 +43,32 @@ describe('standalone in-browser engine', () => {
     const o = inbox.find((m): m is Extract<ServerMessage, { type: 'response' }> => m.type === 'response' && m.requestId === 'o1')!;
     expect(o.ok).toBe(false); // no position → rejected by risk (or market closed)
     expect((o.data as Order).status).toBe('REJECTED');
+  });
+
+  it('serves chart candles (getBars): synthetic history, valid OHLC, incremental since', async () => {
+    const { socket, inbox } = await open();
+    await until(() => inbox.some((m) => m.type === 'snapshot'));
+    const ask = async (id: string, extra: Record<string, unknown>) => {
+      socket.send(JSON.stringify({ type: 'getBars', requestId: id, ...extra }));
+      await until(() => inbox.some((m) => m.type === 'response' && m.requestId === id));
+      return inbox.find((m): m is Extract<ServerMessage, { type: 'response' }> => m.type === 'response' && m.requestId === id)!;
+    };
+    const r = await ask('b1', { symbol: 'teva' });
+    expect(r.ok).toBe(true);
+    const data = r.data as BarsResponse;
+    expect(data.symbol).toBe('TEVA');
+    expect(data.daily!.length).toBeGreaterThan(200);
+    expect(data.intraday.length).toBeGreaterThan(100);
+    for (const b of [...data.daily!, ...data.intraday]) {
+      expect(b.h).toBeGreaterThanOrEqual(Math.max(b.o, b.c) - 1e-9);
+      expect(b.l).toBeLessThanOrEqual(Math.min(b.o, b.c) + 1e-9);
+      expect(b.v).toBeGreaterThanOrEqual(0);
+    }
+    for (let i = 1; i < data.intraday.length; i++) expect(data.intraday[i]!.t).toBeGreaterThan(data.intraday[i - 1]!.t);
+    const last = data.intraday[data.intraday.length - 1]!.t;
+    const inc = (await ask('b2', { symbol: 'TEVA', since: last })).data as BarsResponse;
+    expect(inc.intraday.every((b) => b.t >= last)).toBe(true);
+    expect((await ask('b3', { symbol: 'NOPE' })).ok).toBe(false);
   });
 
   it('shares one engine across reconnects', async () => {

@@ -5,6 +5,7 @@
  */
 import type {
   Alert,
+  BarsResponse,
   HaltStatus,
   IndexQuote,
   Instrument,
@@ -209,6 +210,9 @@ export class SimulatedMarketFeed implements MarketDataFeed {
   }
   getHalt(symbol: string): HaltStatus | null {
     return this.sim.getHalt(symbol);
+  }
+  getBars(symbol: string, since?: number): BarsResponse | undefined {
+    return this.sim.getBars(symbol, since);
   }
   getPhase(symbol: string): TradingPhase {
     return this.sim.getPhase(symbol) ?? this.session.phase;

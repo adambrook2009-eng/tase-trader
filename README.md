@@ -6,6 +6,18 @@ It runs **out of the box with no data feed**. A built-in TACT-style simulator, w
 
 > ⚠️ Market data in simulator mode is **synthetic**: real tickers, starting from TASE closing prices of 4 Dec 2026, then simulated. Tax figures are **estimates, not tax advice**.
 
+## Chart
+
+The chart is a full charting workspace:
+
+- **Timeframes** 1m · 5m · 15m · 1h · 1D · 1W, with zoom (wheel) and pan (drag).
+- **Chart types**: candles, hollow candles, Heikin-Ashi, OHLC bars, line, area.
+- **Indicators**: Volume, SMA 20/50, EMA 20, Bollinger Bands, VWAP, RSI 14 and MACD (each in its own pane).
+- **Drawing tools**: trend line, ray, extended line, horizontal and vertical lines, rectangle, Fibonacci retracement, measure (price change, % and bars), text notes and a free brush. Drawings can be selected, moved, recoloured, deleted (Del) and undone (Ctrl+Z). A magnet snaps points to open, high, low or close. Drawings are saved per symbol in the browser.
+- **PNG screenshot** (including drawings) and full-screen mode.
+
+Candles come from the server (`getBars` message): 1-minute bars for the last 3 days and about 260 daily bars. History before the simulator start is synthetic. Rendering uses the open-source [lightweight-charts](https://github.com/tradingview/lightweight-charts) library (Apache-2.0).
+
 ---
 
 ## Live demo
@@ -231,7 +243,7 @@ See [.env.example](.env.example). The main settings:
 
 ## Tests
 
-`npm test` runs 121 tests:
+`npm test` runs 132 tests:
 
 | File | Covers |
 |---|---|
@@ -242,6 +254,8 @@ See [.env.example](.env.example). The main settings:
 | `portfolio-tax.test.ts` | FIFO P&L with fees; 25% tax; loss offset; tax years; CPI real gain; sale preview |
 | `simulator.integration.test.ts` | Full Monday, Friday and Chol HaMoed replays; bonds opening before shares; opening delays; no skipped phases; ETF tracking; orders through the live simulator |
 | `stream-server.integration.test.ts` | Real HTTP + WebSocket round-trips; protocol validation; config validation |
+| `chart.test.ts` | SMA/EMA/Bollinger/RSI/MACD/VWAP/Heikin-Ashi; Israel-time candle bucketing; daily/weekly candles; line extension |
+| `standalone.test.ts` | In-browser engine speaks the same protocol, including `getBars` candles |
 
 ## Windows note
 

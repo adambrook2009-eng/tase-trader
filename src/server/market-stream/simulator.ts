@@ -21,6 +21,8 @@
  * only during US hours. ETFs track the simulated TA indices.
  */
 import type {
+  Bar,
+  BarsResponse,
   BookLevel,
   HaltStatus,
   IndexId,
@@ -35,7 +37,7 @@ import { INDEX_IDS } from '../../shared/types';
 import { roundToTick } from '../../shared/math';
 import { closingTurnoverThreshold, tickSizeFor } from '../../shared/tase-rules';
 import type { MarketSchedule } from '../market-schedule/schedule';
-import { getZonedParts, TASE_TIMEZONE } from '../market-schedule/time';
+import { addDays as addDaysUtc, getZonedParts, TASE_TIMEZONE } from '../market-schedule/time';
 import { CircuitBreaker, END_OF_DAY, type CircuitBreakerEvent } from './circuit-breaker';
 import { BASE_FX_USD_ILS, INDEX_BASES, isEquityMarket, TA125_MIX, type InstrumentSpec } from './instruments';
 import { Rng } from './rng';
@@ -47,6 +49,18 @@ const HISTORY_MAX = 2000;
 const PARITY_KAPPA_PER_HOUR = 0.9;
 /** Decay of the "latest continuous trades" window used for the closing-price fallback */
 const RECENT_TAU_SEC = 600;
+/** Synthetic daily history generated before the simulator start (≈ one year of trading days) */
+const HISTORY_DAYS = 260;
+/** Of which the most recent days also get synthetic 1-minute candles */
+const INTRADAY_HISTORY_DAYS = 3;
+const INTRADAY_MAX = 4000;
+const DAILY_MAX = 1000;
+
+/** Daily candle key: midnight UTC of the trading date */
+const dateUtc = (date: string): number => {
+  const [y, m, d] = date.split('-').map(Number) as [number, number, number];
+  return Date.UTC(y, m - 1, d);
+};
 
 const AUCTION_PHASES: readonly TradingPhase[] = ['PRE_OPENING', 'OPENING_AUCTION', 'PRE_CLOSING_AND_CLOSING_AUCTION'];
 const OPEN_PHASES: readonly TradingPhase[] = ['CONTINUOUS_TRADING', 'PRE_CLOSING_AND_CLOSING_AUCTION', 'TAL'];
@@ -73,6 +87,10 @@ interface SymState {
   /** Exponentially-weighted recent continuous trading (qty / turnover) */
   recentQty: number;
   recentTurn: number;
+  /** 1-minute candles (recent sessions incl. today) */
+  intraday: Bar[];
+  /** Completed trading days */
+  daily: Bar[];
   bids: BookLevel[];
   asks: BookLevel[];
   history: TickPoint[];
@@ -120,6 +138,7 @@ export class MarketSimulator {
   private groupADelays = 0;
   private groupAPostponed = false;
   private now = 0;
+  private historyStart = 0;
 
   constructor(
     specs: InstrumentSpec[],
@@ -149,6 +168,8 @@ export class MarketSimulator {
         usPrice: spec.usBasePriceUsd ?? null,
         recentQty: 0,
         recentTurn: 0,
+        intraday: [],
+        daily: [],
         bids: [],
         asks: [],
         history: [],
@@ -173,14 +194,26 @@ export class MarketSimulator {
   /** Align the model with the market state at engine start (no delays / halts are replayed). */
   initialize(now: number): void {
     this.now = now;
+    this.historyStart = now;
     const date = this.schedule.localDate(now);
     const tl = this.schedule.timeline(date);
+    this.buildSyntheticHistory(date);
     if (tl && now >= tl.preOpening) this.startSession(date, false);
     for (const st of this.states.values()) {
       st.phase = this.schedule.phaseAt(now, st.spec.tradingGroup);
-      if (OPEN_PHASES.includes(st.phase)) {
+      if (OPEN_PHASES.includes(st.phase) && tl) {
+        // Started mid-session: synthesise today's candles from the opening to now.
         st.opened = true;
-        st.open = st.high = st.low = st.last;
+        const openT = tl.opening[st.spec.tradingGroup];
+        const endT = Math.min(now, tl.closingAuction);
+        const open = this.px(st, st.prevClose * Math.exp(st.spec.dailyVol * 0.3 * this.rng.gauss()));
+        const bars = this.bridge(st, open, st.last, openT, endT, st.spec.dailyVol);
+        st.intraday.push(...bars);
+        st.open = open;
+        st.high = Math.max(...bars.map((b) => b.h), st.last);
+        st.low = Math.min(...bars.map((b) => b.l), st.last);
+        st.volume = bars.reduce((a, b) => a + b.v, 0);
+        st.turnover = bars.reduce((a, b) => a + b.v * b.c, 0);
         this.cb.setStaticReference(st.spec.symbol, st.last);
       }
       if (st.phase === 'TAL') st.closingPrice = st.last;
@@ -332,6 +365,7 @@ export class MarketSimulator {
     st.volume += qty;
     st.turnover += qty * open;
     st.indicative = null;
+    this.recordBar(st, this.now, open, qty);
     this.cb.setStaticReference(st.spec.symbol, open);
     events.push({ kind: 'AUCTION', symbol: st.spec.symbol, liquidity: 'OPENING_AUCTION', price: open, phase: 'OPENING_AUCTION' });
   }
@@ -347,6 +381,13 @@ export class MarketSimulator {
     } else if (to === 'CLOSED') {
       st.indicative = null;
       if (st.closingPrice === null) st.closingPrice = st.last;
+      if (st.opened && st.open !== null && this.sessionDate) {
+        const t = dateUtc(this.sessionDate);
+        if (st.daily[st.daily.length - 1]?.t !== t) {
+          st.daily.push({ t, o: st.open, h: st.high ?? st.closingPrice, l: st.low ?? st.closingPrice, c: st.closingPrice, v: st.volume });
+          if (st.daily.length > DAILY_MAX) st.daily.splice(0, st.daily.length - DAILY_MAX);
+        }
+      }
     }
     st.phase = to;
     this.rebuildDepth(st);
@@ -377,6 +418,7 @@ export class MarketSimulator {
     st.low = Math.min(st.low ?? close, close);
     st.volume += qty;
     st.turnover += auctionTurn;
+    this.recordBar(st, this.now, close, qty);
     events.push({ kind: 'AUCTION', symbol: st.spec.symbol, liquidity: 'CLOSING_AUCTION', price: close, phase: 'PRE_CLOSING_AND_CLOSING_AUCTION' });
   }
 
@@ -508,6 +550,7 @@ export class MarketSimulator {
         const qty = this.lots(st, expected * this.rng.uniform(0, 2));
         st.volume += qty;
         st.turnover += qty * close;
+        if (qty > 0) this.recordBar(st, now, close, qty);
         this.rebuildDepth(st);
         break;
       }
@@ -523,8 +566,112 @@ export class MarketSimulator {
     if (st.open === null) st.open = price;
     st.volume += qty;
     st.turnover += qty * price;
+    this.recordBar(st, now, price, qty);
     this.rebuildDepth(st);
     this.pushHistory(st, now, price, false);
+  }
+
+  // ── Candles ─────────────────────────────────────────────────────────────
+
+  private recordBar(st: SymState, now: number, price: number, qty: number): void {
+    const t = Math.floor(now / 60_000) * 60_000;
+    const last = st.intraday[st.intraday.length - 1];
+    if (last && last.t === t) {
+      last.h = Math.max(last.h, price);
+      last.l = Math.min(last.l, price);
+      last.c = price;
+      last.v += qty;
+      return;
+    }
+    st.intraday.push({ t, o: price, h: price, l: price, c: price, v: qty });
+    if (st.intraday.length > INTRADAY_MAX) st.intraday.splice(0, st.intraday.length - INTRADAY_MAX);
+  }
+
+  /** 1-minute candles of a random walk pinned to `from` at startT and `to` at endT (Brownian bridge). */
+  private bridge(st: SymState, from: number, to: number, startT: number, endT: number, dailyVol: number): Bar[] {
+    const t0 = Math.floor(startT / 60_000) * 60_000;
+    const n = Math.max(1, Math.floor((endT - t0) / 60_000));
+    const sigma = dailyVol * Math.sqrt(1 / 420);
+    const walk = [0];
+    for (let i = 1; i <= n; i++) walk.push(walk[i - 1]! + sigma * this.rng.gauss());
+    const drift = Math.log(to / from);
+    const path = walk.map((w, i) => from * Math.exp(w - (i / n) * walk[n]! + (i / n) * drift));
+    const perMinute = st.spec.advIls / 420;
+    const bars: Bar[] = [];
+    for (let i = 0; i < n; i++) {
+      const o = this.px(st, path[i]!);
+      const c = this.px(st, path[i + 1]!);
+      const wick = 1 + sigma * 0.5 * Math.abs(this.rng.gauss());
+      const h = this.px(st, Math.max(o, c) * wick);
+      const l = this.px(st, Math.min(o, c) / wick);
+      const v = this.lots(st, (perMinute / c) * this.rng.uniform(0.2, 1.8) * (i === 0 ? 8 : 1));
+      bars.push({ t: t0 + i * 60_000, o, h, l, c, v });
+    }
+    return bars;
+  }
+
+  /**
+   * Synthetic history before the simulator start, so charts have context: ~1 year of daily candles
+   * ending at the base (last close) price, and 1-minute candles for the most recent days.
+   * Clearly simulated — only the final close is a real TASE price.
+   */
+  private buildSyntheticHistory(today: string): void {
+    const dates: string[] = [];
+    let d = today;
+    for (let i = 0; i < HISTORY_DAYS; i++) {
+      d = this.schedule.lastTradingDateOnOrBefore(addDaysUtc(d, -1));
+      dates.unshift(d);
+    }
+    const n = dates.length;
+    const marketZ = dates.map(() => this.rng.gauss());
+    for (const st of this.states.values()) {
+      const vol = st.spec.tracks ? 0.011 : st.spec.dailyVol;
+      const beta = st.spec.tracks ? 1 : st.spec.beta;
+      const closes = new Array<number>(n);
+      closes[n - 1] = st.prevClose;
+      for (let i = n - 1; i > 0; i--) {
+        const z = beta * marketZ[i]! + Math.sqrt(Math.max(0, 1 - beta * beta)) * this.rng.gauss();
+        closes[i - 1] = closes[i]! / Math.exp(vol * z);
+      }
+      const daily: Bar[] = [];
+      const intraday: Bar[] = [];
+      for (let i = 0; i < n; i++) {
+        const c = this.px(st, closes[i]!);
+        const prev = i > 0 ? daily[i - 1]!.c : c;
+        const o = this.px(st, prev * Math.exp(vol * 0.3 * this.rng.gauss()));
+        const tl = this.schedule.timeline(dates[i]!);
+        if (i >= n - INTRADAY_HISTORY_DAYS && tl) {
+          const bars = this.bridge(st, o, c, tl.opening[st.spec.tradingGroup], tl.preClosing, vol);
+          const auctionQty = this.lots(st, (st.spec.advIls * 0.08) / c);
+          bars.push({ t: Math.floor(tl.closingAuction / 60_000) * 60_000, o: c, h: c, l: c, c, v: auctionQty });
+          intraday.push(...bars);
+          daily.push({
+            t: dateUtc(dates[i]!),
+            o,
+            h: Math.max(...bars.map((b) => b.h)),
+            l: Math.min(...bars.map((b) => b.l)),
+            c,
+            v: bars.reduce((a, b) => a + b.v, 0),
+          });
+        } else {
+          const h = this.px(st, Math.max(o, c) * (1 + vol * 0.6 * Math.abs(this.rng.gauss())));
+          const l = this.px(st, Math.min(o, c) / (1 + vol * 0.6 * Math.abs(this.rng.gauss())));
+          daily.push({ t: dateUtc(dates[i]!), o, h, l, c, v: this.lots(st, (st.spec.advIls / c) * this.rng.uniform(0.5, 1.6)) });
+        }
+      }
+      st.daily = daily;
+      st.intraday = intraday;
+    }
+  }
+
+  getBars(symbol: string, since?: number): BarsResponse | undefined {
+    const st = this.states.get(symbol);
+    if (!st) return undefined;
+    const copy = (b: Bar) => ({ ...b });
+    if (since !== undefined) {
+      return { symbol, intraday: st.intraday.filter((b) => b.t >= since).map(copy), syntheticBefore: this.historyStart };
+    }
+    return { symbol, intraday: st.intraday.map(copy), daily: st.daily.map(copy), syntheticBefore: this.historyStart };
   }
 
   /** Inject a price shock (demo / testing of the volatility safeguard). */
