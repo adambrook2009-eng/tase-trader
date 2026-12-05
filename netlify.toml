@@ -1,0 +1,15 @@
+# Netlify: static hosting only (no long-running Node/WebSocket server), so deploy the standalone
+# build in which the whole trading engine runs in the browser. Served from the site root.
+[build]
+  command = "npm run build:pages"
+  publish = "dist/pages"
+
+[build.environment]
+  NODE_VERSION = "22"
+  PAGES_BASE = "/"
+
+# Single-page app: unknown paths fall back to index.html
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
