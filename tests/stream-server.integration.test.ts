@@ -96,7 +96,7 @@ describe('stream server', () => {
   });
 
   it('cancels working orders', async () => {
-    const placed = await request<Order>({ type: 'placeOrder', order: { symbol: 'TEVA', side: 'BUY', type: 'LIMIT', quantity: 5, limitPrice: 50 } });
+    const placed = await request<Order>({ type: 'placeOrder', order: { symbol: 'TEVA', side: 'BUY', type: 'LIMIT', quantity: 10, limitPrice: 100 } });
     expect(placed.data?.status).toBe('WORKING');
     const c = await request<Order>({ type: 'cancelOrder', orderId: placed.data!.id });
     expect(c.data?.status).toBe('CANCELLED');

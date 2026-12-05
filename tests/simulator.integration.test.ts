@@ -4,7 +4,7 @@
 import { describe, expect, it } from 'vitest';
 import type { TradingPhase } from '../src/shared/types';
 import { SimulatedBroker } from '../src/server/broker-adapter/simulated-broker';
-import { istToEpoch, ManualClock, MarketSchedule } from '../src/server/market-schedule';
+import { istToEpoch, ManualClock, MarketSchedule, TradingCalendar } from '../src/server/market-schedule';
 import { CircuitBreaker } from '../src/server/market-stream/circuit-breaker';
 import { DEFAULT_INSTRUMENTS } from '../src/server/market-stream/instruments';
 import { SimulatedMarketFeed } from '../src/server/market-stream/simulated-feed';
@@ -16,21 +16,66 @@ import { Portfolio } from '../src/server/portfolio-tax/portfolio';
 
 function setup(start: number, skipClosedPeriods = false) {
   const clock = new ManualClock(start);
-  const sim = new MarketSimulator(DEFAULT_INSTRUMENTS, { seed: 42, shockRatePerHour: 0, circuitBreaker: new CircuitBreaker() });
-  const feed = new SimulatedMarketFeed(sim, new MarketSchedule(), clock, { tickMs: 500, skipClosedPeriods });
+  // Midpoints of the random windows: group A opens 09:59:30, bonds 09:55:30, pre-close 17:14:30, closing 17:24:30
+  const schedule = new MarketSchedule(new TradingCalendar(), undefined, { randomizeWindows: false });
+  const sim = new MarketSimulator(DEFAULT_INSTRUMENTS, { seed: 42, shockRatePerHour: 0, circuitBreaker: new CircuitBreaker(), schedule });
+  const feed = new SimulatedMarketFeed(sim, schedule, clock, { tickMs: 500, skipClosedPeriods });
   const fees = new CommissionFeeModel(10, 5);
   const broker = new SimulatedBroker(feed, fees);
   const oms = new OrderManager({ broker, market: feed, portfolio: new Portfolio(250_000), fees, limits: DEFAULT_RISK_LIMITS });
   const phases: TradingPhase[] = [];
+  const alerts: string[] = [];
   feed.on('phase', (_from, to) => phases.push(to));
+  feed.on('alert', (a) => alerts.push(`${a.title}: ${a.message}`));
   const runUntil = (t: number, step = 30_000) => {
     while (clock.now() < t) {
       clock.set(Math.min(t, clock.now() + step));
       feed.tick();
     }
   };
-  return { clock, feed, oms, phases, runUntil };
+  return { clock, feed, oms, phases, alerts, runUntil };
 }
+
+describe('opening groups and opening delays', () => {
+  it('bonds open at 09:55–09:56, shares (group A) at 09:59–10:00', () => {
+    const { runUntil, feed } = setup(istToEpoch('2026-12-07', '09:20'));
+    runUntil(istToEpoch('2026-12-07', '09:57'), 15_000);
+    expect(feed.getPhase('SHHR-1132')).toBe('CONTINUOUS_TRADING');
+    expect(feed.getQuote('SHHR-1132')!.open).not.toBeNull();
+    expect(feed.getPhase('TEVA')).toBe('PRE_OPENING');
+    expect(feed.getQuote('TEVA')!.phase).toBe('PRE_OPENING');
+    expect(feed.getQuote('TEVA')!.open).toBeNull();
+    runUntil(istToEpoch('2026-12-07', '09:59') + 15_000, 15_000); // inside the window, before the 09:59:30 uncross
+    expect(feed.getPhase('TEVA')).toBe('OPENING_AUCTION');
+    runUntil(istToEpoch('2026-12-07', '10:00'), 15_000);
+    expect(feed.getPhase('TEVA')).toBe('CONTINUOUS_TRADING');
+  });
+
+  it('a TA-35 constituent ≥ 7% from base delays the opening of all shares (at most twice)', () => {
+    const { runUntil, feed, alerts } = setup(istToEpoch('2026-12-07', '09:30'));
+    feed.tick();
+    feed.simulateShock('LUMI', 9);
+    runUntil(istToEpoch('2026-12-07', '10:00'), 15_000);
+    expect(feed.getPhase('LUMI')).toBe('OPENING_AUCTION');
+    expect(feed.getPhase('TEVA')).toBe('OPENING_AUCTION'); // all group-A shares wait
+    expect(feed.getPhase('SHHR-1132')).toBe('CONTINUOUS_TRADING'); // bonds are not affected
+    expect(feed.getSession().phase).toBe('OPENING_AUCTION');
+    expect(alerts.join('\n')).toMatch(/delayed \d min \(delay 1\/2\): LUMI theoretical opening \+[89]/);
+    runUntil(istToEpoch('2026-12-07', '10:12'), 15_000);
+    expect(alerts.filter((a) => a.startsWith('Opening delayed')).length).toBe(2);
+    expect(feed.getPhase('LUMI')).toBe('CONTINUOUS_TRADING');
+    expect(feed.getQuote('LUMI')!.open).toBeGreaterThan(73.57 * 1.07);
+  });
+});
+
+describe('interim day (Chol HaMoed)', () => {
+  it('Passover interim day 2027-04-26 ends at 14:30', () => {
+    const { runUntil, feed, phases } = setup(istToEpoch('2027-04-26', '14:00'));
+    expect(feed.getSession().dayType).toBe('INTERIM');
+    runUntil(istToEpoch('2027-04-26', '14:31'));
+    expect(phases).toEqual(['PRE_CLOSING_AND_CLOSING_AUCTION', 'TAL', 'CLOSED']);
+  });
+});
 
 describe('full Monday session replay', () => {
   it('emits all five phases in order and closes at 17:30', () => {
@@ -78,7 +123,7 @@ describe('full Monday session replay', () => {
 });
 
 describe('Friday half-day replay', () => {
-  it('runs closing auction at 13:34, TAL at 13:45 and closes at 13:50', () => {
+  it('runs pre-closing from 13:34–13:35, TAL from 13:44–13:45 and closes at 13:50', () => {
     const { phases, runUntil, feed } = setup(istToEpoch('2026-12-11', '13:30'));
     runUntil(istToEpoch('2026-12-11', '13:44'));
     expect(feed.getSession().phase).toBe('PRE_CLOSING_AND_CLOSING_AUCTION');
@@ -102,7 +147,7 @@ describe('orders through the live simulator', () => {
     runUntil(istToEpoch('2026-12-07', '09:30'));
     const o = oms.place({ symbol: 'TEVA', side: 'BUY', type: 'MARKET', quantity: 10 });
     expect(o.status).toBe('WORKING');
-    runUntil(istToEpoch('2026-12-07', '10:16'));
+    runUntil(istToEpoch('2026-12-07', '10:01'));
     const filled = oms.getOrder(o.id)!;
     expect(filled.status).toBe('FILLED');
     expect(filled.avgFillPrice).toBe(feed.getQuote('TEVA')!.open);

@@ -1,5 +1,5 @@
 import type { FeedInfo, IndexQuote, SessionState } from '../../shared/types';
-import { fmtCountdown, fmtDate, fmtPct, fmtPrice, PHASE_CLASS, PHASE_LABEL, signClass } from '../lib/format';
+import { fmtCountdown, fmtDate, fmtPct, fmtPrice, PHASE_CLASS, PHASE_LABEL, signClass, type PriceUnit } from '../lib/format';
 import type { ConnStatus } from '../lib/useTaseStream';
 
 interface Props {
@@ -7,9 +7,13 @@ interface Props {
   feed: FeedInfo | null;
   indices: IndexQuote[];
   status: ConnStatus;
+  unit: PriceUnit;
+  onUnit: (u: PriceUnit) => void;
 }
 
-export function TopBar({ session, feed, indices, status }: Props) {
+const DAY_TYPE_LABEL = { FULL: '', HALF: 'Friday session (TAL ends 13:50)', INTERIM: 'Shortened day (TAL ends 14:30)', CLOSED: '' } as const;
+
+export function TopBar({ session, feed, indices, status, unit, onUnit }: Props) {
   return (
     <header className="topbar">
       <div className="brand">
@@ -21,6 +25,7 @@ export function TopBar({ session, feed, indices, status }: Props) {
         <div className="muted small">
           {session ? fmtDate(session.now) : ''}
           {session?.dayLabel ? <span className="day-label"> · {session.dayLabel}</span> : null}
+          {session && DAY_TYPE_LABEL[session.dayType] ? <span className="day-label"> · {DAY_TYPE_LABEL[session.dayType]}</span> : null}
         </div>
       </div>
 
@@ -50,6 +55,10 @@ export function TopBar({ session, feed, indices, status }: Props) {
       </div>
 
       <div className="conn">
+        <div className="chips" title="Price unit for shares and ETFs (TASE quotes in agorot; 100 ag = ₪1)">
+          <button className={`chip ${unit === 'AG' ? 'active' : ''}`} onClick={() => onUnit('AG')}>agorot</button>
+          <button className={`chip ${unit === 'ILS' ? 'active' : ''}`} onClick={() => onUnit('ILS')}>₪</button>
+        </div>
         {feed && (
           <span className={`pill ${feed.connection === 'LIVE' ? 'pill-live' : 'pill-sim'}`} title={feed.brokerName}>
             {feed.connection}

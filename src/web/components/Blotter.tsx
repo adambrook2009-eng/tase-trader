@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import type { Fill, Instrument, Order, PortfolioSnapshot } from '../../shared/types';
 import { TERMINAL_STATUSES } from '../../shared/types';
-import { decimalsForTick, fmtIls, fmtPct, fmtPrice, fmtQty, fmtSignedIls, fmtTime, signClass, STATUS_CLASS } from '../lib/format';
+import { fmtIls, fmtPct, fmtPrice, fmtQty, fmtSignedIls, fmtTime, LIQUIDITY_LABEL, pxFormatter, signClass, STATUS_CLASS } from '../lib/format';
 
 type Tab = 'positions' | 'open' | 'history' | 'fills' | 'tax';
 
@@ -16,10 +16,12 @@ interface Props {
 
 export function Blotter({ orders, fills, portfolio, instruments, onCancel, onSelect }: Props) {
   const [tab, setTab] = useState<Tab>('positions');
-  const decOf = useMemo(() => {
-    const m = new Map(instruments.map((i) => [i.symbol, decimalsForTick(i.tickSize)]));
-    return (s: string) => m.get(s) ?? 2;
-  }, [instruments]);
+  const byId = useMemo(() => new Map(instruments.map((i) => [i.symbol, i])), [instruments]);
+  /** Price in the instrument's display unit (agorot / ₪ / per ₪100 nominal) */
+  const px = (s: string, p: number) => {
+    const inst = byId.get(s);
+    return inst ? pxFormatter(inst)(p) : fmtPrice(p);
+  };
 
   const all = Object.values(orders).sort((a, b) => b.createdAt - a.createdAt);
   const open = all.filter((o) => !TERMINAL_STATUSES.includes(o.status));
@@ -70,8 +72,8 @@ export function Blotter({ orders, fills, portfolio, instruments, onCancel, onSel
                 <tr key={x.symbol} className="clickable" onClick={() => onSelect(x.symbol)}>
                   <td className="sym">{x.symbol}</td>
                   <td className="r mono">{fmtQty(x.qty)}</td>
-                  <td className="r mono">{x.qty ? fmtPrice(x.avgPrice, 4) : '—'}</td>
-                  <td className="r mono">{fmtPrice(x.marketPrice, decOf(x.symbol))}</td>
+                  <td className="r mono" title="Average cost per unit in ₪, including buy commissions">{x.qty ? fmtIls(x.avgPrice, 4) : '—'}</td>
+                  <td className="r mono">{px(x.symbol, x.marketPrice)}</td>
                   <td className="r mono">{fmtIls(x.marketValue)}</td>
                   <td className={`r mono ${signClass(x.unrealizedPnl)}`}>{fmtSignedIls(x.unrealizedPnl)}</td>
                   <td className={`r mono ${signClass(x.unrealizedPnl)}`}>{x.qty ? fmtPct(x.unrealizedPnlPct) : '—'}</td>
@@ -97,12 +99,12 @@ export function Blotter({ orders, fills, portfolio, instruments, onCancel, onSel
                   <td className="mono muted">{fmtTime(o.createdAt)}</td>
                   <td className="sym clickable" onClick={() => onSelect(o.symbol)}>{o.symbol}</td>
                   <td className={o.side === 'BUY' ? 'up' : 'down'}>{o.side}</td>
-                  <td>{o.type.replace('_', '-')}</td>
+                  <td>{o.type === 'MARKET' ? 'MKT' : o.type === 'LIMIT' ? 'LMT' : o.type.replace('_', '-')}</td>
                   <td className="r mono">{fmtQty(o.quantity)}</td>
                   <td className="r mono">{fmtQty(o.filledQty)}</td>
-                  <td className="r mono">{[o.limitPrice, o.stopPrice].filter((x) => x !== undefined).map((x) => fmtPrice(x!, decOf(o.symbol))).join(' / ') || '—'}</td>
-                  <td className="r mono">{o.avgFillPrice !== null ? fmtPrice(o.avgFillPrice, decOf(o.symbol)) : '—'}</td>
-                  <td><span className={`status ${STATUS_CLASS[o.status]}`}>{o.status.replace('_', ' ')}</span></td>
+                  <td className="r mono">{[o.limitPrice, o.stopPrice].filter((x) => x !== undefined).map((x) => px(o.symbol, x!)).join(' / ') || '—'}</td>
+                  <td className="r mono">{o.avgFillPrice !== null ? px(o.symbol, o.avgFillPrice) : '—'}</td>
+                  <td><span className={`status ${STATUS_CLASS[o.status]}`}>{o.status.replace(/_/g, ' ')}</span></td>
                   <td className="muted small reason" title={[o.statusReason, ...o.warnings].filter(Boolean).join('\n')}>{o.statusReason ?? o.warnings[0] ?? ''}</td>
                   {tab === 'open' && (
                     <td><button className="btn-ghost tiny" onClick={() => onCancel(o.id)}>Cancel</button></td>
@@ -126,10 +128,10 @@ export function Blotter({ orders, fills, portfolio, instruments, onCancel, onSel
                   <td className="sym">{f.symbol}</td>
                   <td className={f.side === 'BUY' ? 'up' : 'down'}>{f.side}</td>
                   <td className="r mono">{fmtQty(f.qty)}</td>
-                  <td className="r mono">{fmtPrice(f.price, decOf(f.symbol))}</td>
+                  <td className="r mono">{px(f.symbol, f.price)}</td>
                   <td className="r mono">{fmtIls(f.qty * f.price)}</td>
                   <td className="r mono">{fmtIls(f.fee)}</td>
-                  <td><span className="tag">{f.liquidity.replace('_', ' ')}</span></td>
+                  <td><span className="tag">{LIQUIDITY_LABEL[f.liquidity]}</span></td>
                 </tr>
               ))}
               {tape.length === 0 && <Empty cols={8} text="No executions yet." />}

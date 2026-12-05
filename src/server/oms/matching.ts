@@ -2,45 +2,9 @@
  * Pure TASE order-handling rules: which order types each phase accepts, and how orders execute
  * against a book, in an auction uncross, or in TAL. No I/O and no state, so they are easy to test.
  */
-import type { BookLevel, OrderType, Side, TradingPhase } from '../../shared/types';
+import type { BookLevel, OrderType, Side } from '../../shared/types';
 
-export interface PhasePolicy {
-  allowed: boolean;
-  reason?: string;
-  warning?: string;
-}
-
-export function phaseOrderPolicy(type: OrderType, phase: TradingPhase): PhasePolicy {
-  const isStop = type === 'STOP' || type === 'STOP_LIMIT';
-  switch (phase) {
-    case 'CLOSED':
-      return { allowed: false, reason: 'Market is closed — order entry opens at 09:25 IST (pre-opening)' };
-    case 'PRE_OPENING':
-    case 'OPENING_AUCTION':
-      if (type === 'TAL') return { allowed: false, reason: 'TAL orders are accepted only during the TAL phase' };
-      if (isStop) return { allowed: true, warning: 'Stop orders arm when continuous trading begins (10:15)' };
-      return {
-        allowed: true,
-        warning:
-          type === 'MARKET'
-            ? 'Pre-opening: market order will execute at the single opening auction price'
-            : 'Pre-opening: order is queued for the opening auction — no executions until the uncross',
-      };
-    case 'CONTINUOUS_TRADING':
-      if (type === 'TAL') return { allowed: false, reason: 'TAL orders are accepted only during the TAL phase' };
-      return { allowed: true };
-    case 'PRE_CLOSING_AND_CLOSING_AUCTION':
-      if (type === 'TAL') return { allowed: false, reason: 'TAL orders are accepted only during the TAL phase' };
-      if (isStop) return { allowed: false, reason: 'Stop orders are not accepted during the closing auction' };
-      return { allowed: true, warning: 'Closing auction: order is queued and executes at the official closing price' };
-    case 'TAL':
-      if (isStop) return { allowed: false, reason: 'Stop orders are not accepted during Trading at Last' };
-      if (type === 'LIMIT') return { allowed: true, warning: 'TAL: limit order executes only at the closing price, if marketable' };
-      return { allowed: true, warning: 'TAL: executes strictly at the official closing price' };
-    default:
-      return { allowed: false, reason: `Unknown phase ${phase as string}` };
-  }
-}
+export { phaseOrderPolicy, type PhasePolicy } from '../../shared/tase-rules';
 
 /** Order types that take liquidity at any price — blocked while an instrument is halted. */
 export function isAggressive(type: OrderType): boolean {
@@ -92,7 +56,7 @@ export function sweepBook(side: Side, qty: number, limit: number | null, levels:
 
 /** Can the order participate in an auction uncross at `price`? */
 export function auctionExecutable(o: { side: Side; type: OrderType; limitPrice?: number }, price: number): boolean {
-  if (o.type === 'TAL') return false;
+  if (o.type === 'TAL' || isStopType(o.type)) return false;
   return crossesLimit(o.side, executionLimit(o), price);
 }
 

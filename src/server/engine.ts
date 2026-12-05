@@ -53,6 +53,7 @@ export function createEngine(opts: EngineOptions, overrides: { clock?: MarketClo
     seed: opts.sim.seed,
     shockRatePerHour: opts.sim.shockRatePerHour,
     circuitBreaker: new CircuitBreaker(opts.circuitBreaker),
+    schedule,
     timezone: opts.timezone,
   });
   const feed = new SimulatedMarketFeed(sim, schedule, clock, {

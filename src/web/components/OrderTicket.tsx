@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { Instrument, Order, OrderPreview, OrderRequest, OrderType, Quote, SessionState, Side } from '../../shared/types';
-import { decimalsForTick, fmtIls, fmtQty, PHASE_LABEL } from '../lib/format';
+import { phaseOrderPolicy, tickSizeFor } from '../../shared/tase-rules';
+import { displayDecimals, displayStep, fmtIls, fmtQty, fromDisplay, getPriceUnit, PHASE_LABEL, toDisplay, unitLabel } from '../lib/format';
 import type { Response } from '../lib/useTaseStream';
 
 interface Props {
@@ -15,11 +16,11 @@ interface Props {
 }
 
 const TYPES: { id: OrderType; label: string }[] = [
-  { id: 'MARKET', label: 'Market' },
-  { id: 'LIMIT', label: 'Limit' },
-  { id: 'STOP', label: 'Stop' },
+  { id: 'LIMIT', label: 'Limit (LMT)' },
+  { id: 'MARKET', label: 'Market (MKT) / at the opening' },
+  { id: 'STOP', label: 'Stop (STL)' },
   { id: 'STOP_LIMIT', label: 'Stop-Limit' },
-  { id: 'TAL', label: 'TAL (at close)' },
+  { id: 'TAL', label: 'TAL — at the closing price' },
 ];
 
 export function OrderTicket({ instrument, quote, session, buyingPower, positionQty, taxRate, request, onResult }: Props) {
@@ -32,25 +33,30 @@ export function OrderTicket({ instrument, quote, session, buyingPower, positionQ
   const [busy, setBusy] = useState(false);
 
   const symbol = instrument?.symbol ?? '';
-  const dec = instrument ? decimalsForTick(instrument.tickSize) : 2;
   const needsLimit = type === 'LIMIT' || type === 'STOP_LIMIT';
   const needsStop = type === 'STOP' || type === 'STOP_LIMIT';
+  const unit = getPriceUnit();
+  const phase = quote?.phase ?? session?.phase;
+  const refIls = quote ? (quote.closingPrice ?? quote.indicativePrice ?? quote.last) : 0;
+  const tick = instrument ? tickSizeFor(refIls || 1, instrument.assetClass) : 0.01;
+  const dec = instrument ? displayDecimals(instrument, tick) : 2;
+  const step = instrument ? displayStep(instrument, tick) : 0.01;
 
-  // Seed prices from the market when the instrument or order type changes.
+  // Seed prices (in the display unit) when the instrument, order type or unit changes.
   useEffect(() => {
-    if (!quote) return;
-    const ref = quote.closingPrice ?? quote.indicativePrice ?? quote.last;
-    setLimit(ref.toFixed(dec));
-    const tick = instrument?.tickSize ?? 0.01;
-    const offset = Math.max(tick, Math.round((ref * 0.02) / tick) * tick);
-    setStop((side === 'BUY' ? ref + offset : ref - offset).toFixed(dec));
-    // Intentionally keyed on symbol/type only: live quote changes must not overwrite user input.
-  }, [symbol, type]);
+    if (!quote || !instrument) return;
+    const offset = Math.max(tick, Math.round((refIls * 0.02) / tick) * tick);
+    setLimit(toDisplay(refIls, instrument).toFixed(dec));
+    setStop(toDisplay(side === 'BUY' ? refIls + offset : refIls - offset, instrument).toFixed(dec));
+    // Intentionally keyed on symbol/type/unit only: live quote changes must not overwrite user input.
+  }, [symbol, type, unit]);
 
-  // Auto-select TAL-friendly defaults when the TAL phase starts.
+  // Keep the selected type valid for the instrument's phase (pre-closing: LMT/TAL; TAL: TAL only).
   useEffect(() => {
-    if (session?.phase === 'TAL' && (type === 'STOP' || type === 'STOP_LIMIT')) setType('TAL');
-  }, [session?.phase, type]);
+    if (!phase || phaseOrderPolicy(type, phase).allowed) return;
+    const fallback = (['LIMIT', 'TAL', 'MARKET'] as const).find((t) => phaseOrderPolicy(t, phase).allowed);
+    if (fallback) setType(fallback);
+  }, [phase, type]);
 
   const req: OrderRequest = useMemo(
     () => ({
@@ -58,14 +64,13 @@ export function OrderTicket({ instrument, quote, session, buyingPower, positionQ
       side,
       type,
       quantity: Number(qty),
-      ...(needsLimit && limit !== '' ? { limitPrice: Number(limit) } : {}),
-      ...(needsStop && stop !== '' ? { stopPrice: Number(stop) } : {}),
+      ...(needsLimit && limit !== '' && instrument ? { limitPrice: fromDisplay(Number(limit), instrument) } : {}),
+      ...(needsStop && stop !== '' && instrument ? { stopPrice: fromDisplay(Number(stop), instrument) } : {}),
     }),
-    [symbol, side, type, qty, limit, stop, needsLimit, needsStop],
+    [symbol, side, type, qty, limit, stop, needsLimit, needsStop, instrument, unit],
   );
 
   // Live pre-trade validation (debounced, refreshed periodically as the market moves).
-  const phase = session?.phase;
   useEffect(() => {
     if (!symbol) return undefined;
     let cancelled = false;
@@ -97,7 +102,7 @@ export function OrderTicket({ instrument, quote, session, buyingPower, positionQ
     <section className="panel ticket">
       <div className="panel-head">
         <h2>Order ticket</h2>
-        <span className="muted small">{session ? PHASE_LABEL[session.phase] : ''}</span>
+        <span className="muted small">{phase ? PHASE_LABEL[phase] : ''}</span>
       </div>
 
       <div className="ticket-symbol">
@@ -112,9 +117,15 @@ export function OrderTicket({ instrument, quote, session, buyingPower, positionQ
       <label className="field">
         <span>Order type</span>
         <select value={type} onChange={(e) => setType(e.target.value as OrderType)}>
-          {TYPES.map((t) => (
-            <option key={t.id} value={t.id}>{t.label}</option>
-          ))}
+          {TYPES.map((t) => {
+            const allowed = !phase || phaseOrderPolicy(t.id, phase).allowed;
+            return (
+              <option key={t.id} value={t.id} disabled={!allowed}>
+                {t.label}
+                {allowed ? '' : ' — not accepted in this phase'}
+              </option>
+            );
+          })}
         </select>
       </label>
 
@@ -133,19 +144,22 @@ export function OrderTicket({ instrument, quote, session, buyingPower, positionQ
 
       {needsStop && (
         <label className="field">
-          <span>Stop price</span>
-          <input type="number" step={instrument.tickSize} value={stop} onChange={(e) => setStop(e.target.value)} />
+          <span>Stop price ({unitLabel(instrument)})</span>
+          <input type="number" step={step} value={stop} onChange={(e) => setStop(e.target.value)} />
         </label>
       )}
       {needsLimit && (
         <label className="field">
-          <span>Limit price</span>
-          <input type="number" step={instrument.tickSize} value={limit} onChange={(e) => setLimit(e.target.value)} />
+          <span>Limit price ({unitLabel(instrument)}, tick {step})</span>
+          <input type="number" step={step} value={limit} onChange={(e) => setLimit(e.target.value)} />
         </label>
       )}
 
       <div className="ticket-summary">
-        <div className="kv"><span className="muted">Ref. price</span><span className="mono">{preview?.referencePrice != null ? preview.referencePrice.toFixed(dec) : '—'}</span></div>
+        <div className="kv">
+          <span className="muted">Ref. price ({unitLabel(instrument)})</span>
+          <span className="mono">{preview?.referencePrice != null ? toDisplay(preview.referencePrice, instrument).toFixed(dec) : '—'}</span>
+        </div>
         <div className="kv"><span className="muted">Est. notional</span><span className="mono">{fmtIls(preview?.estNotional)}</span></div>
         <div className="kv"><span className="muted">Est. commission</span><span className="mono">{fmtIls(preview?.estFees)}</span></div>
         <div className="kv"><span className="muted">{side === 'BUY' ? 'Est. total cost' : 'Est. net proceeds'}</span><span className="mono bold">{fmtIls(preview?.estTotal)}</span></div>

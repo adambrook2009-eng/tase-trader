@@ -1,15 +1,22 @@
 /**
- * TASE trading calendar: weekends, Jewish/Israeli holidays and half-days (e.g. Chol HaMoed).
+ * TASE trading calendar: weekends, holidays, holiday eves and shortened interim days.
  *
- * Holidays are derived from the Hebrew calendar via Intl ('en-u-ca-hebrew'), so the
- * calendar works for any year without a hard-coded table. The rule set approximates TASE
- * practice and MUST be verified against the official TASE annual calendar — any day can be
- * overridden or added via `HOLIDAY_CALENDAR_FILE` (see .env.example).
+ * Rules (TASE "Trading Hours & Holidays" page and the Mon–Fri transition notice):
+ *  - Trading Monday–Friday; no trading on Saturday or Sunday.
+ *  - No trading on holidays and holiday eves: Purim, Pesach eve/I, Pesach II eve/II, Memorial Day,
+ *    Independence Day, Shavuot eve/Shavuot, Tisha B'Av, Rosh Hashana eve/I/II, Yom Kippur eve/day,
+ *    Sukkot eve/Sukkot, Simchat Torah eve/Simchat Torah.
+ *  - No trading on a Friday before a Sunday that is a holiday or a holiday eve.
+ *  - Interim days (Chol HaMoed) of Pesach and Sukkot: shortened day, TAL ends 14:30
+ *    (an interim day falling on a Friday keeps the normal Friday hours).
+ *  - One-off closures (e.g. Knesset elections) are listed in SPECIAL_DAYS.
+ * Holidays are derived from the Hebrew calendar via Intl, so any year works. The generator is
+ * checked against TASE's published 2026–2028 tables in tests. Overrides: HOLIDAY_CALENDAR_FILE.
  */
 import type { DayType } from '../../shared/types';
 import { addDays, weekdayOf } from './time';
 
-export type CalendarEntryType = 'CLOSED' | 'HALF_DAY' | 'FULL_DAY';
+export type CalendarEntryType = 'CLOSED' | 'HALF_DAY' | 'INTERIM_DAY' | 'FULL_DAY';
 
 export interface CalendarEntry {
   date: string; // YYYY-MM-DD (IST)
@@ -17,16 +24,15 @@ export interface CalendarEntry {
   name: string;
 }
 
+/** One-off TASE closures that do not follow from the Hebrew calendar. */
+export const SPECIAL_DAYS: CalendarEntry[] = [{ date: '2026-10-27', type: 'CLOSED', name: 'Knesset Election Day' }];
+
 interface HebrewDate {
   day: number;
   month: string; // 'Tishri', 'Nisan', 'Adar', 'Adar II', ...
 }
 
-const hebrewFmt = new Intl.DateTimeFormat('en-u-ca-hebrew', {
-  timeZone: 'UTC',
-  month: 'long',
-  day: 'numeric',
-});
+const hebrewFmt = new Intl.DateTimeFormat('en-u-ca-hebrew', { timeZone: 'UTC', month: 'long', day: 'numeric' });
 
 function toHebrew(key: string): HebrewDate {
   const [y, m, d] = key.split('-').map(Number) as [number, number, number];
@@ -41,34 +47,28 @@ function toHebrew(key: string): HebrewDate {
 
 type Rule = { month: string | string[]; day: number; type: CalendarEntryType; name: string };
 
-/** Fixed Hebrew-date rules (approximation of TASE closures; verify yearly). */
 const HEBREW_RULES: Rule[] = [
-  { month: 'Elul', day: 29, type: 'CLOSED', name: 'Erev Rosh Hashana' },
-  { month: 'Tishri', day: 1, type: 'CLOSED', name: 'Rosh Hashana' },
-  { month: 'Tishri', day: 2, type: 'CLOSED', name: 'Rosh Hashana II' },
-  { month: 'Tishri', day: 9, type: 'CLOSED', name: 'Erev Yom Kippur' },
+  { month: 'Elul', day: 29, type: 'CLOSED', name: 'Jewish New Year Eve' },
+  { month: 'Tishri', day: 1, type: 'CLOSED', name: 'Jewish New Year' },
+  { month: 'Tishri', day: 2, type: 'CLOSED', name: 'Jewish New Year II' },
+  { month: 'Tishri', day: 9, type: 'CLOSED', name: 'Yom Kippur Eve' },
   { month: 'Tishri', day: 10, type: 'CLOSED', name: 'Yom Kippur' },
-  { month: 'Tishri', day: 14, type: 'CLOSED', name: 'Erev Sukkot' },
-  { month: 'Tishri', day: 15, type: 'CLOSED', name: 'Sukkot' },
-  ...[16, 17, 18, 19, 20].map<Rule>((day) => ({ month: 'Tishri', day, type: 'HALF_DAY', name: 'Chol HaMoed Sukkot' })),
-  { month: 'Tishri', day: 21, type: 'CLOSED', name: 'Hoshana Raba / Erev Simchat Torah' },
-  { month: 'Tishri', day: 22, type: 'CLOSED', name: 'Simchat Torah' },
-  // Purim falls in Adar (regular year) or Adar II (leap year)
+  { month: 'Tishri', day: 14, type: 'CLOSED', name: 'Sukkoth Eve' },
+  { month: 'Tishri', day: 15, type: 'CLOSED', name: 'Sukkoth' },
+  ...[16, 17, 18, 19, 20].map<Rule>((day) => ({ month: 'Tishri', day, type: 'INTERIM_DAY', name: 'Sukkoth interim day (Chol HaMoed)' })),
+  { month: 'Tishri', day: 21, type: 'CLOSED', name: 'Simchat Tora Eve' },
+  { month: 'Tishri', day: 22, type: 'CLOSED', name: 'Simchat Tora' },
   { month: ['Adar', 'Adar II'], day: 14, type: 'CLOSED', name: 'Purim' },
-  { month: 'Nisan', day: 14, type: 'CLOSED', name: 'Erev Pesach' },
-  { month: 'Nisan', day: 15, type: 'CLOSED', name: 'Pesach' },
-  ...[16, 17, 18, 19].map<Rule>((day) => ({ month: 'Nisan', day, type: 'HALF_DAY', name: 'Chol HaMoed Pesach' })),
-  { month: 'Nisan', day: 20, type: 'CLOSED', name: 'Erev Shvi\'i shel Pesach' },
-  { month: 'Nisan', day: 21, type: 'CLOSED', name: 'Shvi\'i shel Pesach' },
-  { month: 'Sivan', day: 5, type: 'CLOSED', name: 'Erev Shavuot' },
+  { month: 'Nisan', day: 14, type: 'CLOSED', name: 'Passover Eve' },
+  { month: 'Nisan', day: 15, type: 'CLOSED', name: 'Passover' },
+  ...[16, 17, 18, 19].map<Rule>((day) => ({ month: 'Nisan', day, type: 'INTERIM_DAY', name: 'Passover interim day (Chol HaMoed)' })),
+  { month: 'Nisan', day: 20, type: 'CLOSED', name: 'Passover II Eve' },
+  { month: 'Nisan', day: 21, type: 'CLOSED', name: 'Passover II' },
+  { month: 'Sivan', day: 5, type: 'CLOSED', name: 'Shavuot Eve' },
   { month: 'Sivan', day: 6, type: 'CLOSED', name: 'Shavuot' },
-  { month: 'Av', day: 9, type: 'CLOSED', name: 'Tisha B\'Av' },
 ];
 
-/**
- * Generate the TASE holiday calendar for a Gregorian year.
- * Includes Yom Ha'atzmaut with the statutory Friday/Saturday/Monday shift rules.
- */
+/** Holidays of a Gregorian year (weekends included, so the Friday rule can see Sunday holidays). */
 export function generateTaseHolidays(year: number): CalendarEntry[] {
   const out: CalendarEntry[] = [];
   let key = `${year}-01-01`;
@@ -79,11 +79,17 @@ export function generateTaseHolidays(year: number): CalendarEntry[] {
       const months = Array.isArray(r.month) ? r.month : [r.month];
       if (r.day === h.day && months.includes(h.month)) out.push({ date: key, type: r.type, name: r.name });
     }
-    // Yom Ha'atzmaut: 5 Iyar, moved to Thursday if Fri/Sat, to Tuesday if Monday
+    // Tisha B'Av: 9 Av, postponed to Sunday 10 Av when 9 Av is Shabbat
+    if (h.month === 'Av' && ((h.day === 9 && weekdayOf(key) !== 6) || (h.day === 10 && weekdayOf(key) === 0))) {
+      out.push({ date: key, type: 'CLOSED', name: "Fast Day (Tisha B'Av)" });
+    }
+    // Independence Day: 5 Iyar, moved to Thursday if Fri/Sat, to Tuesday if Monday. Memorial Day = day before.
     if (h.month === 'Iyar' && h.day === 5) {
       const wd = weekdayOf(key);
       const shift = wd === 5 ? -1 : wd === 6 ? -2 : wd === 1 ? 1 : 0;
-      out.push({ date: addDays(key, shift), type: 'CLOSED', name: 'Yom Ha\'atzmaut' });
+      const independence = addDays(key, shift);
+      out.push({ date: addDays(independence, -1), type: 'CLOSED', name: 'Memorial Day' });
+      out.push({ date: independence, type: 'CLOSED', name: 'Independence Day' });
     }
     key = addDays(key, 1);
   }
@@ -98,7 +104,7 @@ export class TradingCalendar {
     overrides: CalendarEntry[] = [],
     private readonly useGeneratedHolidays = true,
   ) {
-    for (const e of overrides) this.overrides.set(e.date, e);
+    for (const e of [...(useGeneratedHolidays ? SPECIAL_DAYS : []), ...overrides]) this.overrides.set(e.date, e);
   }
 
   /** Explicit entry for a date (override first, then generated). */
@@ -115,20 +121,20 @@ export class TradingCalendar {
     return map.get(date) ?? null;
   }
 
-  /**
-   * Day type under the Mon–Fri schedule effective 5 Jan 2026:
-   * Sat/Sun closed, Friday half-day, holidays closed, Chol HaMoed half-day.
-   */
   getDayType(date: string): { type: DayType; label: string | null } {
     const wd = weekdayOf(date);
     const entry = this.getEntry(date);
     if (wd === 6 || wd === 0) return { type: 'CLOSED', label: entry?.name ?? (wd === 6 ? 'Shabbat' : 'Sunday') };
-    if (entry) {
-      if (entry.type === 'CLOSED') return { type: 'CLOSED', label: entry.name };
-      if (entry.type === 'HALF_DAY') return { type: 'HALF', label: entry.name };
-      return { type: 'FULL', label: entry.name };
+    if (entry?.type === 'CLOSED') return { type: 'CLOSED', label: entry.name };
+    if (wd === 5) {
+      const sunday = this.getEntry(addDays(date, 2));
+      if (sunday?.type === 'CLOSED') return { type: 'CLOSED', label: `No trading: Friday before ${sunday.name}` };
+      // Interim days falling on Friday keep the normal Friday hours.
+      return { type: 'HALF', label: entry?.name ?? 'Friday short session' };
     }
-    return { type: wd === 5 ? 'HALF' : 'FULL', label: wd === 5 ? 'Friday short session' : null };
+    if (entry?.type === 'INTERIM_DAY') return { type: 'INTERIM', label: entry.name };
+    if (entry?.type === 'HALF_DAY') return { type: 'HALF', label: entry.name };
+    return { type: 'FULL', label: entry?.name ?? null };
   }
 
   isTradingDay(date: string): boolean {

@@ -4,7 +4,7 @@ A real-time trading terminal for the **Tel Aviv Stock Exchange (TASE)**. It mode
 
 It runs **out of the box with no data feed**. A built-in TACT-style simulator, with a replay clock, exercises the whole trading day at any hour, including weekends and holidays.
 
-> ⚠️ Market data in simulator mode is **synthetic**: real tickers, simulated prices. Tax figures are **estimates, not tax advice**.
+> ⚠️ Market data in simulator mode is **synthetic**: real tickers, starting from TASE closing prices of 4 Dec 2026, then simulated. Tax figures are **estimates, not tax advice**.
 
 ---
 
@@ -46,7 +46,9 @@ Open **http://localhost:5173**.
 - **Market open:** `SIM_CLOCK_MODE=AUTO` uses the real IST clock.
 - **Market closed (evenings, weekends, holidays):** it replays the most recent trading day from 09:20 at ×30 speed. Pre-opening (indicative prices) → opening auction → continuous → closing auction → TAL → close then take about 16 minutes on a full day. After the close it skips forward to the next session.
 
-**Demo a circuit breaker:** use the **⚡ Shock ±12%** buttons under the order book. They push the selected stock past the 10% band and halt it for 5 virtual minutes. While halted, market orders are rejected and limit orders sit in `HALTED`.
+**Demo the volatility safeguard:** use the **⚡ Shock ±8%** buttons under the order book. The breaching trade is not executed; the stock enters a 5–6 minute volatility interruption and then re-opens through an auction. While it is interrupted, market orders are rejected and limit orders sit in `HALTED`; they take part in the re-opening auction.
+
+**Prices** are shown in **agorot** as on the TASE site (Teva 13,070 = ₪130.70), with a toggle to ₪ in the top bar. Bonds are shown per ₪100 nominal.
 
 ---
 
@@ -95,6 +97,7 @@ The OMS, risk, portfolio and UI code stay unchanged.
 src/
   shared/
     types.ts                  Domain model + WebSocket protocol (server ⇄ UI)
+    tase-rules.ts             Official TASE parameters with sources: tolerances, breakers, order rules, ticks
     math.ts                   Agorot rounding, tick-size helpers
   server/
     main.ts                   Entry point (loads .env)
@@ -108,7 +111,7 @@ src/
     market-stream/
       instruments.ts          Simulated universe: TA-35/TA-90 stocks, dual-listed, ETFs, bonds
       simulator.ts            Price model, auctions, TAL, depth, dual-listing FX parity, indices
-      circuit-breaker.ts      Symbol and market-wide (TA-35) halts
+      circuit-breaker.ts      Volatility interruptions + TA-35 circuit breakers
       simulated-feed.ts       Drives the simulator from the clock; never skips a phase
       stream-server.ts        WebSocket service + message validation
       types.ts                MarketDataFeed interface
@@ -132,29 +135,51 @@ tests/                        Vitest unit + integration suites
 
 ## Trading rules implemented
 
-### Session phases
+All parameters live in [src/shared/tase-rules.ts](src/shared/tase-rules.ts), each with its source on tase.co.il (Knowledge Center: *Trading Hours & Holidays*, *Trading System*, *Price Monitoring Mechanism*, *Investor Protection*).
 
-| Phase | Mon–Thu | Fri / half-day | Order handling |
-|---|---|---|---|
-| `PRE_OPENING` | 09:25–09:59 | 09:25–09:59 | Market/Limit queue for the auction; stops wait to arm; TAL rejected |
-| `OPENING_AUCTION` | 09:59–10:15 | 09:59–10:15 | Single-price uncross at the open |
-| `CONTINUOUS_TRADING` | 10:15–17:14 | 10:15–13:34 | Orders sweep visible depth; partial fills carry over; stops trigger on last price |
-| `PRE_CLOSING_AND_CLOSING_AUCTION` | 17:14–17:25 | 13:34–13:45 | Orders queue; untriggered stops expire; uncross at the closing price |
-| `TAL` | 17:25–17:30 | 13:45–13:50 | Fills only at the official closing price; limits that can't fill there are rejected |
-| `CLOSED` | otherwise | | New orders rejected; open day orders expire at the close |
+### Session phases (TASE timetable effective 5 Jan 2026, Asia/Jerusalem)
+
+| Phase | Mon–Thu | Friday | Chol HaMoed (not Fri) | Order handling |
+|---|---|---|---|---|
+| `PRE_OPENING` | from 09:25 | from 09:25 | from 09:25 | LMT (within ±35% of base; bonds ±6%), at-the-opening MKT, stop orders held; theoretical opening price shown |
+| `OPENING_AUCTION` | opening window | | | Uncross at one price at a **random second** inside the window |
+| `CONTINUOUS_TRADING` | until 17:14–17:15 | until 13:34–13:35 | until 14:14–14:15 | Orders sweep visible depth; a MKT remainder becomes LMT at the last trade price; stops trigger on the last price; minimum order ₪500 (gov. bonds ₪30,000) |
+| `PRE_CLOSING_AND_CLOSING_AUCTION` | 17:14–17:15 → 17:24–17:25 | 13:34–13:35 → 13:44–13:45 | 14:14–14:15 → 14:24–14:25 | Only LMT and TAL accepted; untriggered stops expire; closing auction uncross |
+| `TAL` | until 17:30 | until 13:50 | until 14:30 | Only TAL orders, executed at the official closing price; LMT orders not executed in the closing auction are not carried into TAL |
+| `CLOSED` | otherwise | | | New orders rejected; open day orders expire |
+
+Opening windows by group: **group A** (Tamar-universe shares, share ETFs) 09:59–10:00, **group B** (other shares) 10:15, **bonds** 09:55–09:56. Every phase that has a range starts at a random time inside it. The draw is a deterministic hash of the date, so all components agree on it. The official closing price is the closing-auction price when the auction turnover reaches the TASE threshold for the security (TA-35 ₪400k, TA-90 ₪200k, bonds ₪400k, others ₪100k). Otherwise it is blended with the latest continuous trades. TASE's exact window is approximated here.
 
 ### Calendar
 
-- Saturday and Sunday are closed.
-- Holidays are generated from the Hebrew calendar: Rosh Hashana, Yom Kippur, Sukkot, Simchat Torah, Purim, Pesach, Shavuot, Tisha B'Av, and Yom Ha'atzmaut with its weekend-shift rule. Holiday eves are included.
-- Chol HaMoed days run on the half-day schedule.
-- The rule set approximates TASE practice. **Check it against the official TASE calendar each year.** You can add or override any day with `HOLIDAY_CALENDAR_FILE`.
+- Mon–Fri trading week. Saturday and Sunday are closed.
+- No trading on holidays **and holiday eves**: Purim, Passover eve/I, Passover II eve/II, Memorial Day, Independence Day (with its weekend-shift rule), Shavuot eve/I, Tisha B'Av, Rosh Hashana eve/I/II, Yom Kippur eve/day, Sukkot eve/I, Simchat Torah eve/day. One-off closures (Knesset Election Day 27 Oct 2026) are listed in `SPECIAL_DAYS`.
+- **No trading on a Friday before a Sunday that is a holiday or a holiday eve** (e.g. Fri 18 Sep 2026).
+- Chol HaMoed (Passover / Sukkot interim days) are **shortened days, TAL ends 14:30**. An interim day that falls on a Friday keeps Friday hours.
+- The generator is tested day by day against TASE's published 2026 and 2027 tables and the dates listed for 2028. You can add or override any day with `HOLIDAY_CALENDAR_FILE`.
 
-### Circuit breakers
+### Price protection (TASE volatility safeguard and circuit breakers)
 
-- **Single stock:** a move of ±10% from the reference price halts that stock for 5 minutes. The band then re-centres on the halt price.
-- **Market-wide:** a ±5% move in TA-35 halts all instruments for 15 minutes.
-- All thresholds and durations are set in `.env`.
+- **Volatility interruption (per security, continuous phase):** a trade that would move the price by at least the **static** tolerance (vs the last auction price, i.e. opening or re-opening, or the base price) or the **dynamic** tolerance (vs the last trade) is **not executed**. The security's trading is held for 5–6 minutes and then re-opens through an auction.
+
+  | Class | Static | Dynamic |
+  |---|---|---|
+  | TA-35 shares, share ETFs | 7% | 4% |
+  | TA-90 | 8% | 4% |
+  | Other Tamar (TA-SME60, TA-Growth) | 9% | 5% |
+  | Non-Tamar shares | 12% | 10% |
+  | Government bonds | 2.5% | 1% |
+  | Corporate bonds | 8% | 3% |
+
+- **Opening delays:** a theoretical TA-35 ≥ 2.5% from base, or a TA-35 constituent ≥ 7%, delays the opening of all shares by 3–4 min (at most twice). After that, ≥ 5% postpones the opening by 29–30 min. Other securities whose theoretical price breaches their static tolerance are delayed individually (3–4 min, at most twice).
+- **TA-35 circuit breakers (shares and share ETFs; bonds keep trading):** ≥ 8% vs base → 30-minute halt, once per day (not after a pre-opening postponement). ≥ 12% → halted until the end of the day. In pre-closing, > 12% → rest of the day.
+- These rules are fixed to the official values and are not configurable via `.env`.
+
+### Prices, ticks and the universe
+
+- Shares are quoted in agorot. The tick depends on the price: < 10 ₪ → 0.1 ag, 10–100 ₪ → 1 ag, ≥ 100 ₪ → 10 ag. TASE does not publish this table on the pages above; it was inferred from TASE quotes.
+- The universe holds 28 of the 35 TA-35 constituents, with the index weights of 1 Dec 2026. The remaining 10.6% (CYBR, NVPT, MGOR, MLSR, NWMD, DORL, SPEN) and TA-90 are modelled as hidden baskets. TA-125 ≈ 80% TA-35 + 20% TA-90. Also included: index-tracking ETFs and two government bonds.
+- Starting prices are TASE closing prices around 4 Dec 2026, with indices at TA-35 4,175.35, TA-125 4,088 and TA-90 ≈ 3,874. USD/ILS uses the Bank of Israel rate of 3.291. **From there on the prices are simulated.**
 
 ### Risk checks
 
@@ -162,10 +187,11 @@ tests/                        Vitest unit + integration suites
 |---|---|
 | Instrument | Must exist |
 | Quantity | Whole number, multiple of the lot size |
-| Prices | Required fields present; on the tick grid |
-| Session phase | Order type allowed in the current phase |
-| TAL limits | Must be able to fill at the closing price |
-| Halts | Aggressive orders blocked while halted |
+| Prices | Required fields present; on the price-dependent tick grid |
+| Session phase | Order type allowed in the instrument's current phase (groups open at different times) |
+| Pre-opening band | Limit within ±35% (bonds ±6%) of the base price |
+| Minimum value | ₪500 for shares and ETFs, ₪30,000 for government bonds (continuous trading) |
+| Halts | Market-type orders blocked while interrupted or halted |
 | Size | Max quantity and max notional per order |
 | Buying power | Cash minus cash reserved by working orders |
 | Selling | No short selling; cannot sell shares already committed to other sell orders |
@@ -201,20 +227,20 @@ See [.env.example](.env.example). The main settings:
 | `STARTING_CASH_ILS`, `RISK_*` | | Account and risk limits |
 | `FEE_RATE_BPS`, `FEE_MIN_ILS` | `10`, `5` | Commission estimate |
 | `CAPITAL_GAINS_TAX_RATE` | `0.25` | e.g. `0.30` for substantial shareholders |
-| `CB_*` | 10% / 5 min, 5% / 15 min | Circuit-breaker settings |
+| `HOLIDAY_CALENDAR_FILE` | | JSON overrides: `CLOSED`, `HALF_DAY`, `INTERIM_DAY`, `FULL_DAY` |
 
 ## Tests
 
-`npm test` runs 95 tests:
+`npm test` runs 121 tests:
 
 | File | Covers |
 |---|---|
-| `market-schedule.test.ts` | Every phase boundary; Thursday 17:30 vs Friday 13:50 close; weekends; Yom Kippur, Pesach, Independence Day (incl. its shift rule), Chol HaMoed half-days; custom calendars; IST/IDT time-zone offsets; AUTO/REPLAY clock |
+| `market-schedule.test.ts` | Every phase boundary; opening groups A/B/bonds; random windows stay inside the official ranges and are deterministic; Friday and Chol HaMoed (14:30) days; **day-by-day comparison with TASE's 2026/2027 holiday tables** and the 2028 dates; Friday-before-holiday rule; election day; IST/IDT; AUTO/REPLAY clock |
 | `matching.test.ts` | Phase policy table, book sweeping, auction/TAL/stop rules |
-| `oms-execution.test.ts` | Pre-opening queueing → opening uncross; continuous sweeps, partial fills, stops; closing auction; TAL execution and rejections; expiry at close |
-| `risk-and-halts.test.ts` | Size, buying-power, short-sale and tick checks; circuit-breaker unit tests; halt behaviour in the simulator and OMS |
+| `oms-execution.test.ts` | Pre-opening queueing → opening uncross; sweeps, partial fills, stops; MKT remainder → LMT; pre-closing LMT/TAL only; held TAL orders; LMT not carried into TAL; expiry |
+| `risk-and-halts.test.ts` | Size, buying-power, short-sale checks; price-dependent ticks; ₪500 minimum; ±35% pre-opening band; tolerance table; 8%/12% breakers; interruption → re-opening auction in the simulator and OMS |
 | `portfolio-tax.test.ts` | FIFO P&L with fees; 25% tax; loss offset; tax years; CPI real gain; sale preview |
-| `simulator.integration.test.ts` | Full Monday and Friday replays; no skipped phases; ETF tracking; orders through the live simulator |
+| `simulator.integration.test.ts` | Full Monday, Friday and Chol HaMoed replays; bonds opening before shares; opening delays; no skipped phases; ETF tracking; orders through the live simulator |
 | `stream-server.integration.test.ts` | Real HTTP + WebSocket round-trips; protocol validation; config validation |
 
 ## Windows note

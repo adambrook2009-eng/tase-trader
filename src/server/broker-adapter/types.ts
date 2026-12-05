@@ -9,6 +9,8 @@ export type ExecutionReport =
   | { kind: 'ACCEPTED'; orderId: string; status: 'PENDING' | 'WORKING' | 'HALTED'; reason?: string; ts: number }
   | { kind: 'STATUS'; orderId: string; status: 'PENDING' | 'WORKING' | 'HALTED'; reason?: string; ts: number }
   | { kind: 'FILL'; orderId: string; fill: Fill; ts: number }
+  /** Order amended by the exchange, e.g. TASE converts a MKT remainder into a LMT at the last price */
+  | { kind: 'REPLACED'; orderId: string; type: 'LIMIT'; limitPrice: number; reason: string; ts: number }
   | { kind: 'CANCELLED'; orderId: string; reason: string; ts: number }
   | { kind: 'REJECTED'; orderId: string; reason: string; ts: number };
 

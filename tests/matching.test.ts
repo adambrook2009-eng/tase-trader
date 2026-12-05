@@ -23,11 +23,16 @@ describe('phase order policy', () => {
     expect(phaseOrderPolicy('STOP_LIMIT', 'CONTINUOUS_TRADING').allowed).toBe(true);
   });
 
-  it('rejects stops in the closing auction and TAL; accepts TAL orders in TAL', () => {
-    expect(phaseOrderPolicy('STOP', 'PRE_CLOSING_AND_CLOSING_AUCTION').allowed).toBe(false);
-    expect(phaseOrderPolicy('STOP', 'TAL').allowed).toBe(false);
+  it('continuous: market orders warn that the remainder becomes a limit order', () => {
+    expect(phaseOrderPolicy('MARKET', 'CONTINUOUS_TRADING').warning).toMatch(/limit order at the last trade price/);
+  });
+
+  it('pre-closing accepts only LMT and TAL; TAL accepts only TAL orders', () => {
+    expect(phaseOrderPolicy('LIMIT', 'PRE_CLOSING_AND_CLOSING_AUCTION').allowed).toBe(true);
+    expect(phaseOrderPolicy('TAL', 'PRE_CLOSING_AND_CLOSING_AUCTION').warning).toMatch(/held/);
+    for (const t of ['MARKET', 'STOP', 'STOP_LIMIT'] as const) expect(phaseOrderPolicy(t, 'PRE_CLOSING_AND_CLOSING_AUCTION').allowed).toBe(false);
     expect(phaseOrderPolicy('TAL', 'TAL')).toMatchObject({ allowed: true });
-    expect(phaseOrderPolicy('MARKET', 'TAL').warning).toMatch(/closing price/);
+    for (const t of ['MARKET', 'LIMIT', 'STOP', 'STOP_LIMIT'] as const) expect(phaseOrderPolicy(t, 'TAL').allowed).toBe(false);
   });
 });
 

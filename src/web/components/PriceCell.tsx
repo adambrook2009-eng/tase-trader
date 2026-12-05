@@ -1,8 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { fmtPrice } from '../lib/format';
-
 /** Price that briefly flashes green/red when it ticks up/down. */
-export function PriceCell({ value, decimals = 2, className = '' }: { value: number | null; decimals?: number; className?: string }) {
+export function PriceCell({ value, fmt, className = '' }: { value: number | null; fmt: (p: number | null) => string; className?: string }) {
   const prev = useRef(value);
   const [flash, setFlash] = useState('');
 
@@ -17,5 +15,5 @@ export function PriceCell({ value, decimals = 2, className = '' }: { value: numb
     return undefined;
   }, [value]);
 
-  return <span className={`mono ${flash} ${className}`}>{fmtPrice(value, decimals)}</span>;
+  return <span className={`mono ${flash} ${className}`}>{fmt(value)}</span>;
 }

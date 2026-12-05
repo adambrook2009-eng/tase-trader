@@ -95,6 +95,7 @@ export class OrderManager {
         instrument: market.getInstrument(req.symbol),
         quote: market.getQuote(req.symbol),
         session: market.getSession(),
+        phase: market.getPhase(req.symbol),
         halt: market.getHalt(req.symbol),
         buyingPower: this.buyingPower(),
         availableQty: this.availableQty(req.symbol),
@@ -145,7 +146,7 @@ export class OrderManager {
       fees: 0,
       createdAt: now,
       updatedAt: now,
-      phaseAtEntry: this.deps.market.getSession().phase,
+      phaseAtEntry: this.deps.market.getPhase(req.symbol),
       statusReason: null,
       warnings: ev.warnings,
     };
@@ -197,12 +198,19 @@ export class OrderManager {
         o.avgFillPrice = (prevNotional + f.qty * f.price) / o.filledQty;
         o.fees = round2(o.fees + f.fee);
         o.status = o.filledQty >= o.quantity ? 'FILLED' : 'PARTIALLY_FILLED';
-        o.statusReason = `${f.liquidity.replace('_', ' ').toLowerCase()} fill ${f.qty} @ ${f.price}`;
+        o.statusReason = `${f.liquidity.replace(/_/g, ' ').toLowerCase()} fill ${f.qty} @ ${f.price}`;
         this.deps.portfolio.applyFill(f);
         this.fills.push(f);
         this.emitter.emit('fill', { ...f });
         break;
       }
+      case 'REPLACED':
+        o.type = r.type;
+        o.limitPrice = r.limitPrice;
+        o.statusReason = r.reason;
+        o.warnings = [...o.warnings, r.reason];
+        if (o.side === 'BUY') this.reservePrices.set(o.id, r.limitPrice);
+        break;
       case 'CANCELLED':
         o.status = 'CANCELLED';
         o.statusReason = r.reason;

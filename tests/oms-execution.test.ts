@@ -89,11 +89,18 @@ describe('CONTINUOUS_TRADING', () => {
     expect(oms.getOrder(o.id)).toMatchObject({ status: 'FILLED', avgFillPrice: 68.63 });
   });
 
-  it('rejects TAL orders outside the TAL phase', () => {
+  it('converts the unfilled remainder of a market order into a limit order at the last trade price', () => {
+    const { oms } = makeOms();
+    const o = oms.place({ symbol: 'TEVA', side: 'BUY', type: 'MARKET', quantity: 2000 }); // book offers 1,700
+    expect(o).toMatchObject({ status: 'PARTIALLY_FILLED', filledQty: 1700, type: 'LIMIT', limitPrice: 68.45 });
+    expect(o.statusReason).toMatch(/converted to a limit order at the last trade price 68.45/);
+  });
+
+  it('rejects TAL orders before the pre-closing phase', () => {
     const { oms } = makeOms();
     const o = oms.place({ symbol: 'TEVA', side: 'BUY', type: 'TAL', quantity: 10 });
     expect(o.status).toBe('REJECTED');
-    expect(o.statusReason).toMatch(/only during the TAL phase/);
+    expect(o.statusReason).toMatch(/accepted from the pre-closing phase/);
   });
 
   it('user cancel moves a working order to CANCELLED and releases reserved cash', () => {
@@ -113,10 +120,28 @@ describe('closing auction & TAL', () => {
     const stop = oms.place({ symbol: 'TEVA', side: 'SELL', type: 'STOP', quantity: 50, stopPrice: 60 });
     feed.setPhase('PRE_CLOSING_AND_CLOSING_AUCTION');
     const queuedSell = oms.place({ symbol: 'TEVA', side: 'SELL', type: 'LIMIT', quantity: 100, limitPrice: 68.8 });
+    const unmatched = oms.place({ symbol: 'TEVA', side: 'SELL', type: 'LIMIT', quantity: 10, limitPrice: 75 });
+    const heldTal = oms.place({ symbol: 'TEVA', side: 'BUY', type: 'TAL', quantity: 30 });
+    const rejectedMkt = oms.place({ symbol: 'TEVA', side: 'BUY', type: 'MARKET', quantity: 10 });
     feed.setQuote('TEVA', { last: 68.9, closingPrice: 68.9 });
     feed.setPhase('TAL');
-    return { ...ctx, stop, queuedSell };
+    return { ...ctx, stop, queuedSell, unmatched, heldTal, rejectedMkt };
   }
+
+  it('pre-closing accepts only LMT and TAL orders; TAL orders are held until the TAL phase', () => {
+    const { oms, rejectedMkt, heldTal } = intoTal();
+    expect(rejectedMkt.status).toBe('REJECTED');
+    expect(rejectedMkt.statusReason).toMatch(/only limit \(LMT\) and TAL/);
+    expect(heldTal.status).toBe('PENDING');
+    expect(heldTal.statusReason).toMatch(/Held until the TAL phase/);
+    expect(oms.getOrder(heldTal.id)).toMatchObject({ status: 'FILLED', avgFillPrice: 68.9 });
+  });
+
+  it('limit orders not executed in the closing auction are not carried into TAL', () => {
+    const { oms, unmatched } = intoTal();
+    expect(oms.getOrder(unmatched.id)?.status).toBe('CANCELLED');
+    expect(oms.getOrder(unmatched.id)?.statusReason).toMatch(/not carried into TAL/);
+  });
 
   it('expires untriggered stops at the end of continuous trading', () => {
     const { oms, stop } = intoTal();
@@ -127,34 +152,24 @@ describe('closing auction & TAL', () => {
   it('closing auction uncrosses queued orders at the official closing price', () => {
     const { oms, queuedSell } = intoTal();
     expect(oms.getOrder(queuedSell.id)).toMatchObject({ status: 'FILLED', avgFillPrice: 68.9 });
-    expect(oms.getFills().at(-1)?.liquidity).toBe('CLOSING_AUCTION');
+    expect(oms.getFills().find((f) => f.orderId === queuedSell.id)?.liquidity).toBe('CLOSING_AUCTION');
   });
 
-  it('TAL orders and market orders execute strictly at the closing price', () => {
+  it('TAL accepts only TAL orders, which execute strictly at the closing price', () => {
     const { oms } = intoTal();
-    const tal = oms.place({ symbol: 'TEVA', side: 'BUY', type: 'TAL', quantity: 40 });
-    const mkt = oms.place({ symbol: 'TEVA', side: 'SELL', type: 'MARKET', quantity: 20 });
+    const tal = oms.place({ symbol: 'TEVA', side: 'SELL', type: 'TAL', quantity: 40 });
     expect(tal).toMatchObject({ status: 'FILLED', avgFillPrice: 68.9 });
-    expect(mkt).toMatchObject({ status: 'FILLED', avgFillPrice: 68.9 });
-    expect(oms.getFills().slice(-2).every((f) => f.liquidity === 'TAL' && f.phase === 'TAL')).toBe(true);
-  });
-
-  it('TAL rejects limit orders that cannot execute at the closing price, and stops', () => {
-    const { oms } = intoTal();
-    const lowBuy = oms.place({ symbol: 'TEVA', side: 'BUY', type: 'LIMIT', quantity: 10, limitPrice: 68.0 });
-    expect(lowBuy.status).toBe('REJECTED');
-    expect(lowBuy.statusReason).toMatch(/closing price 68.9/);
-    const ok = oms.place({ symbol: 'TEVA', side: 'BUY', type: 'LIMIT', quantity: 10, limitPrice: 69.0 });
-    expect(ok).toMatchObject({ status: 'FILLED', avgFillPrice: 68.9 });
-    expect(oms.place({ symbol: 'TEVA', side: 'SELL', type: 'STOP', quantity: 10, stopPrice: 60 }).status).toBe('REJECTED');
+    expect(oms.getFills().at(-1)).toMatchObject({ liquidity: 'TAL', phase: 'TAL' });
+    for (const type of ['MARKET', 'LIMIT', 'STOP'] as const) {
+      const o = oms.place({ symbol: 'TEVA', side: 'BUY', type, quantity: 10, limitPrice: 69, stopPrice: 69 });
+      expect(o.status).toBe('REJECTED');
+      expect(o.statusReason).toMatch(/accepts only TAL orders/);
+    }
   });
 
   it('expires remaining day orders at the close and rejects orders while CLOSED', () => {
-    const { oms, feed } = makeOms();
+    const { oms, feed } = makeOms({ phase: 'PRE_OPENING' });
     const o = oms.place({ symbol: 'TEVA', side: 'BUY', type: 'LIMIT', quantity: 100, limitPrice: 60 });
-    feed.setPhase('PRE_CLOSING_AND_CLOSING_AUCTION');
-    feed.setQuote('TEVA', { last: 68.9, closingPrice: 68.9 });
-    feed.setPhase('TAL');
     expect(oms.getOrder(o.id)?.status).toBe('WORKING');
     feed.setPhase('CLOSED');
     expect(oms.getOrder(o.id)).toMatchObject({ status: 'CANCELLED', statusReason: 'Day order expired at market close' });

@@ -1,18 +1,19 @@
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import type { TickPoint } from '../../shared/types';
-import { fmtHm, fmtPrice, fmtTime } from '../lib/format';
+import { fmtHm, fmtTime } from '../lib/format';
 
 interface Props {
   points: TickPoint[];
   prevClose: number | null;
-  decimals: number;
+  /** Formats a price in the current display unit */
+  fmt: (p: number) => string;
   height?: number;
 }
 
 const PAD = { l: 8, r: 64, t: 12, b: 22 };
 
 /** Lightweight live SVG price chart: trade line + dashed auction (indicative) segments. */
-export function PriceChart({ points, prevClose, decimals, height = 280 }: Props) {
+export function PriceChart({ points, prevClose, fmt, height = 280 }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(600);
   const [hover, setHover] = useState<number | null>(null);
@@ -93,7 +94,7 @@ export function PriceChart({ points, prevClose, decimals, height = 280 }: Props)
           {geo.yTicks.map((v) => (
             <g key={v}>
               <line x1={PAD.l} x2={PAD.l + geo.w} y1={geo.y(v)} y2={geo.y(v)} className="grid-line" />
-              <text x={PAD.l + geo.w + 6} y={geo.y(v) + 4} className="axis">{fmtPrice(v, decimals)}</text>
+              <text x={PAD.l + geo.w + 6} y={geo.y(v) + 4} className="axis">{fmt(v)}</text>
             </g>
           ))}
           {geo.xTicks.map((t) => (
@@ -102,7 +103,7 @@ export function PriceChart({ points, prevClose, decimals, height = 280 }: Props)
           {prevClose && (
             <g>
               <line x1={PAD.l} x2={PAD.l + geo.w} y1={geo.y(prevClose)} y2={geo.y(prevClose)} className="prev-close" />
-              <text x={PAD.l + 4} y={geo.y(prevClose) - 4} className="axis">prev close {fmtPrice(prevClose, decimals)}</text>
+              <text x={PAD.l + 4} y={geo.y(prevClose) - 4} className="axis">prev close {fmt(prevClose)}</text>
             </g>
           )}
           {geo.area && <path d={geo.area} fill="url(#area)" />}
@@ -113,7 +114,7 @@ export function PriceChart({ points, prevClose, decimals, height = 280 }: Props)
             <g>
               <line x1={PAD.l} x2={PAD.l + geo.w} y1={geo.y(last.p)} y2={geo.y(last.p)} className="last-line" />
               <rect x={PAD.l + geo.w + 2} y={geo.y(last.p) - 9} width={PAD.r - 4} height={18} rx={3} className={up ? 'last-tag-up' : 'last-tag-down'} />
-              <text x={PAD.l + geo.w + 6} y={geo.y(last.p) + 4} className="last-tag-text">{fmtPrice(last.p, decimals)}</text>
+              <text x={PAD.l + geo.w + 6} y={geo.y(last.p) + 4} className="last-tag-text">{fmt(last.p)}</text>
             </g>
           )}
           {hovered && (
@@ -123,7 +124,7 @@ export function PriceChart({ points, prevClose, decimals, height = 280 }: Props)
               <g transform={`translate(${Math.min(geo.x(hovered.t) + 8, width - 170)},${PAD.t + 4})`}>
                 <rect width={160} height={36} rx={4} className="tooltip-bg" />
                 <text x={8} y={15} className="tooltip-text">{fmtTime(hovered.t)} IST{hovered.a ? ' · indicative' : ''}</text>
-                <text x={8} y={29} className="tooltip-text bold">{fmtPrice(hovered.p, decimals)}</text>
+                <text x={8} y={29} className="tooltip-text bold">{fmt(hovered.p)}</text>
               </g>
             </g>
           )}

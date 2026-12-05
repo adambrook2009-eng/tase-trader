@@ -11,8 +11,9 @@ import type {
   TradingPhase,
 } from '../../shared/types';
 import { isTickAligned, round2 } from '../../shared/math';
+import { minContinuousOrderValue, preOpeningBandPct, tickSizeFor } from '../../shared/tase-rules';
 import type { FeeModel } from '../portfolio-tax/fees';
-import { crossesLimit, isAggressive, isStopType, phaseOrderPolicy } from './matching';
+import { isAggressive, isStopType, phaseOrderPolicy } from './matching';
 
 export interface RiskLimits {
   maxOrderQty: number;
@@ -34,6 +35,8 @@ export interface RiskContext {
   instrument: Instrument | undefined;
   quote: Quote | undefined;
   session: SessionState;
+  /** Phase of this instrument (defaults to the market phase) */
+  phase?: TradingPhase;
   halt: HaltStatus | null;
   buyingPower: number;
   /** Position quantity not already committed to open sell orders */
@@ -69,7 +72,7 @@ export function checkOrder(req: OrderRequest, ctx: RiskContext, limits: RiskLimi
   const errors: string[] = [];
   const warnings: string[] = [];
   const { instrument: inst, quote, session } = ctx;
-  const phase = session.phase;
+  const phase = ctx.phase ?? session.phase;
 
   const result = (ref: number | null, reserve: number | null): RiskEvaluation => {
     const qty = positive(req.quantity) ? req.quantity : 0;
@@ -98,13 +101,18 @@ export function checkOrder(req: OrderRequest, ctx: RiskContext, limits: RiskLimi
 
   const needsLimit = req.type === 'LIMIT' || req.type === 'STOP_LIMIT';
   const needsStop = isStopType(req.type);
+  // Tick size depends on the price level (TASE price steps), so it is checked against the price itself.
+  const checkTick = (label: string, p: number) => {
+    const tick = tickSizeFor(p, inst.assetClass);
+    if (!isTickAligned(p, tick)) errors.push(`${label} ${p} is not on the price grid — tick size at this price is ${tick}`);
+  };
   if (needsLimit) {
     if (!positive(req.limitPrice)) errors.push('Limit price is required');
-    else if (!isTickAligned(req.limitPrice, inst.tickSize)) errors.push(`Limit price must be a multiple of the tick size (${inst.tickSize})`);
+    else checkTick('Limit price', req.limitPrice);
   }
   if (needsStop) {
     if (!positive(req.stopPrice)) errors.push('Stop price is required');
-    else if (!isTickAligned(req.stopPrice, inst.tickSize)) errors.push(`Stop price must be a multiple of the tick size (${inst.tickSize})`);
+    else checkTick('Stop price', req.stopPrice);
   }
 
   // ── Session phase compatibility ──
@@ -112,11 +120,13 @@ export function checkOrder(req: OrderRequest, ctx: RiskContext, limits: RiskLimi
   if (!policy.allowed) errors.push(policy.reason ?? `${req.type} orders are not accepted in ${phase}`);
   else if (policy.warning) warnings.push(policy.warning);
 
-  if (phase === 'TAL' && req.type === 'LIMIT' && quote?.closingPrice && positive(req.limitPrice)) {
-    if (!crossesLimit(req.side, req.limitPrice, quote.closingPrice)) {
-      errors.push(
-        `TAL: ${req.side === 'BUY' ? 'buy' : 'sell'} limit ${req.limitPrice} cannot execute at the closing price ${quote.closingPrice}`,
-      );
+  // ── Pre-opening price band: ±35% (shares) / ±6% (bonds) around the base price ──
+  if ((phase === 'PRE_OPENING' || phase === 'OPENING_AUCTION') && quote && positive(req.limitPrice) && needsLimit) {
+    const band = preOpeningBandPct(inst.assetClass);
+    const lo = quote.prevClose * (1 - band / 100);
+    const hi = quote.prevClose * (1 + band / 100);
+    if (req.limitPrice < lo - 1e-9 || req.limitPrice > hi + 1e-9) {
+      errors.push(`Pre-opening: limit must be within ±${band}% of the base price ${quote.prevClose} (${round2(lo)}–${round2(hi)})`);
     }
   }
 
@@ -148,6 +158,11 @@ export function checkOrder(req: OrderRequest, ctx: RiskContext, limits: RiskLimi
     const notional = ref * req.quantity;
     if (notional > limits.maxOrderNotional) {
       errors.push(`Notional ₪${round2(notional).toLocaleString()} exceeds max order value ₪${limits.maxOrderNotional.toLocaleString()}`);
+    }
+    // TASE minimum order value in continuous trading (auction phases: one unit)
+    const minValue = minContinuousOrderValue(inst.assetClass);
+    if (phase === 'CONTINUOUS_TRADING' && notional < minValue) {
+      errors.push(`Continuous trading: minimum order value is ₪${minValue.toLocaleString()} (this order ≈ ₪${round2(notional).toLocaleString()})`);
     }
   } else if (ref === null) {
     errors.push('No reference price available for this instrument');

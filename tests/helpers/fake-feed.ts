@@ -21,8 +21,8 @@ import { CommissionFeeModel } from '../../src/server/portfolio-tax/fees';
 import { Portfolio } from '../../src/server/portfolio-tax/portfolio';
 
 export const TEST_INSTRUMENTS: Instrument[] = [
-  { symbol: 'TEVA', name: 'Teva', assetClass: 'EQUITY', indices: ['TA-35', 'TA-125'], tickSize: 0.01, lotSize: 1, currency: 'ILS' },
-  { symbol: 'BEZQ', name: 'Bezeq', assetClass: 'EQUITY', indices: ['TA-35', 'TA-125'], tickSize: 0.01, lotSize: 1, currency: 'ILS' },
+  { symbol: 'TEVA', name: 'Teva', assetClass: 'EQUITY', indices: ['TA-35', 'TA-125'], tradingGroup: 'A', volatilityClass: 'TA35', tickSize: 0.01, lotSize: 1, currency: 'ILS' },
+  { symbol: 'BEZQ', name: 'Bezeq', assetClass: 'EQUITY', indices: ['TA-35', 'TA-125'], tradingGroup: 'A', volatilityClass: 'TA35', tickSize: 0.001, lotSize: 1, currency: 'ILS' },
 ];
 
 export interface QuoteInput {
@@ -79,6 +79,7 @@ export class FakeFeed implements MarketDataFeed {
       indicativePrice: q.indicativePrice ?? null,
       closingPrice: q.closingPrice ?? null,
       halt: null,
+      phase: this.phase,
       ts: ++this.seq,
     });
   }
@@ -90,10 +91,27 @@ export class FakeFeed implements MarketDataFeed {
     } else this.halts.delete(symbol);
   }
 
+  /** Same event order as the simulator: auction uncross → instrument phase changes → market phase. */
   setPhase(to: TradingPhase): void {
     const from = this.phase;
+    for (const [symbol, q] of this.quotes) {
+      if (from === 'OPENING_AUCTION' && to === 'CONTINUOUS_TRADING') {
+        this.emitter.emit('auction', symbol, 'OPENING_AUCTION', q.open ?? q.last, 'OPENING_AUCTION');
+      } else if (to === 'TAL') {
+        this.emitter.emit('auction', symbol, 'CLOSING_AUCTION', q.closingPrice ?? q.last, 'PRE_CLOSING_AND_CLOSING_AUCTION');
+      }
+    }
     this.phase = to;
+    for (const symbol of this.quotes.keys()) this.emitter.emit('instrumentPhase', symbol, from, to);
     this.emitter.emit('phase', from, to, this.getSession());
+  }
+
+  /** Lift a halt through a re-opening auction at `price`. */
+  reopen(symbol: string, price: number): void {
+    this.halts.delete(symbol);
+    const q = this.quotes.get(symbol)!;
+    this.quotes.set(symbol, { ...q, last: price, ts: ++this.seq });
+    this.emitter.emit('auction', symbol, 'REOPENING_AUCTION', price, 'CONTINUOUS_TRADING');
   }
 
   /** Simulate a market update: refresh quote timestamps (new book) and emit a tick. */
@@ -120,7 +138,11 @@ export class FakeFeed implements MarketDataFeed {
       nextPhase: null,
       nextPhaseAt: null,
       msToNextPhase: null,
+      timeline: null,
     };
+  }
+  getPhase(): TradingPhase {
+    return this.phase;
   }
   getInstruments(): Instrument[] {
     return this.instruments;
@@ -130,7 +152,7 @@ export class FakeFeed implements MarketDataFeed {
   }
   getQuote(symbol: string): Quote | undefined {
     const q = this.quotes.get(symbol);
-    return q ? { ...q, halt: this.getHalt(symbol), depth: { bids: q.depth.bids.map((l) => ({ ...l })), asks: q.depth.asks.map((l) => ({ ...l })) } } : undefined;
+    return q ? { ...q, phase: this.phase, halt: this.getHalt(symbol), depth: { bids: q.depth.bids.map((l) => ({ ...l })), asks: q.depth.asks.map((l) => ({ ...l })) } } : undefined;
   }
   getQuotes(): Quote[] {
     return [...this.quotes.keys()].map((s) => this.getQuote(s)!);

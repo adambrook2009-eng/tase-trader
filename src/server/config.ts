@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import type { BrokerMode } from '../shared/types';
 import type { BrokerApiConfig } from './broker-adapter/broker-api-adapter';
 import type { CalendarEntry } from './market-schedule/calendar';
-import type { CircuitBreakerConfig } from './market-stream/circuit-breaker';
+import { DEFAULT_CIRCUIT_BREAKER, type CircuitBreakerConfig } from './market-stream/circuit-breaker';
 import type { RiskLimits } from './oms/risk';
 
 export interface AppConfig {
@@ -63,7 +63,7 @@ const isCalendarEntry = (x: unknown): x is CalendarEntry =>
   typeof x === 'object' &&
   x !== null &&
   /^\d{4}-\d{2}-\d{2}$/.test(String((x as CalendarEntry).date)) &&
-  ['CLOSED', 'HALF_DAY', 'FULL_DAY'].includes((x as CalendarEntry).type) &&
+  ['CLOSED', 'HALF_DAY', 'INTERIM_DAY', 'FULL_DAY'].includes((x as CalendarEntry).type) &&
   typeof (x as CalendarEntry).name === 'string';
 
 const isCpiPoint = (x: unknown): x is { month: string; value: number } =>
@@ -111,12 +111,8 @@ export function loadConfig(env: Env = process.env): AppConfig {
       rate: num(env, 'CAPITAL_GAINS_TAX_RATE', 0.25, { min: 0, max: 1 }),
       cpiSeries: cpiFile ? readJsonArray(cpiFile, 'CPI_SERIES_FILE', isCpiPoint) : null,
     },
-    circuitBreaker: {
-      stockThresholdPct: num(env, 'CB_STOCK_THRESHOLD_PCT', 10, { min: 0.1, max: 100 }),
-      stockHaltMs: num(env, 'CB_STOCK_HALT_MINUTES', 5, { min: 0.1 }) * 60_000,
-      indexThresholdPct: num(env, 'CB_INDEX_THRESHOLD_PCT', 5, { min: 0.1, max: 100 }),
-      indexHaltMs: num(env, 'CB_INDEX_HALT_MINUTES', 15, { min: 0.1 }) * 60_000,
-    },
+    // Official TASE parameters (src/shared/tase-rules.ts) — intentionally not overridable via env.
+    circuitBreaker: DEFAULT_CIRCUIT_BREAKER,
     calendarOverrides: holidayFile ? readJsonArray(holidayFile, 'HOLIDAY_CALENDAR_FILE', isCalendarEntry) : [],
   };
 }

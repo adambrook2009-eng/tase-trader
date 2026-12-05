@@ -1,5 +1,8 @@
 import type { Instrument, Quote, SessionState, TickPoint } from '../../shared/types';
-import { decimalsForTick, fmtCompact, fmtCountdown, fmtIls, fmtPct, fmtPrice, fmtQty, signClass } from '../lib/format';
+import { END_OF_DAY_HALT } from '../../shared/types';
+import { displayStep, fmtCompact, fmtCountdown, fmtIls, fmtPct, fmtPrice, fmtQty, PHASE_LABEL, pxFormatter, signClass, unitLabel } from '../lib/format';
+
+const GROUP_LABEL = { A: 'opening group A', B: 'opening group B', BOND: 'bonds (opening 09:55–09:56)' } as const;
 import { PriceChart } from './PriceChart';
 
 interface Props {
@@ -13,7 +16,7 @@ interface Props {
 
 export function InstrumentPanel({ instrument, quote, history, session, simulator, onShock }: Props) {
   if (!instrument || !quote) return <section className="panel center-panel muted">Select an instrument</section>;
-  const dec = decimalsForTick(instrument.tickSize);
+  const px = pxFormatter(instrument);
   const maxQty = Math.max(1, ...quote.depth.bids.map((l) => l.qty), ...quote.depth.asks.map((l) => l.qty));
   const haltLeft = quote.halt && session ? quote.halt.until - session.now : null;
 
@@ -30,47 +33,55 @@ export function InstrumentPanel({ instrument, quote, history, session, simulator
             {instrument.assetClass}
             {instrument.sector ? ` · ${instrument.sector}` : ''}
             {instrument.indices.length ? ` · ${instrument.indices.join(', ')}` : ''}
-            {` · tick ${instrument.tickSize}`}
+            {` · ${GROUP_LABEL[instrument.tradingGroup]}`}
+            {` · prices in ${unitLabel(instrument)}, tick ${displayStep(instrument)}`}
+          </div>
+          <div className="small">
+            <span className="tag">{PHASE_LABEL[quote.phase]}</span>
           </div>
         </div>
         <div className="inst-price">
-          <div className="big mono">{fmtPrice(quote.last, dec)}</div>
+          <div className="big mono">{px(quote.last)}</div>
           <div className={`mono ${signClass(quote.change)}`}>
             {quote.change > 0 ? '+' : ''}
-            {fmtPrice(quote.change, dec)} ({fmtPct(quote.changePct)})
+            {px(quote.change)} ({fmtPct(quote.changePct)})
           </div>
         </div>
         <div className="stats">
-          <div><span className="muted">Open</span> <span className="mono">{fmtPrice(quote.open, dec)}</span></div>
-          <div><span className="muted">High</span> <span className="mono">{fmtPrice(quote.high, dec)}</span></div>
-          <div><span className="muted">Low</span> <span className="mono">{fmtPrice(quote.low, dec)}</span></div>
-          <div><span className="muted">Prev</span> <span className="mono">{fmtPrice(quote.prevClose, dec)}</span></div>
+          <div><span className="muted">Open</span> <span className="mono">{px(quote.open)}</span></div>
+          <div><span className="muted">High</span> <span className="mono">{px(quote.high)}</span></div>
+          <div><span className="muted">Low</span> <span className="mono">{px(quote.low)}</span></div>
+          <div><span className="muted">Base</span> <span className="mono">{px(quote.prevClose)}</span></div>
           <div><span className="muted">Volume</span> <span className="mono">{fmtCompact(quote.volume)}</span></div>
           <div><span className="muted">Turnover</span> <span className="mono">₪{fmtCompact(quote.turnover)}</span></div>
           {quote.indicativePrice !== null && (
-            <div><span className="muted">Indicative</span> <span className="mono accent">{fmtPrice(quote.indicativePrice, dec)}</span></div>
+            <div><span className="muted">Theoretical</span> <span className="mono accent">{px(quote.indicativePrice)}</span></div>
           )}
           {quote.closingPrice !== null && (
-            <div><span className="muted">Closing</span> <span className="mono accent">{fmtPrice(quote.closingPrice, dec)}</span></div>
+            <div><span className="muted">Closing</span> <span className="mono accent">{px(quote.closingPrice)}</span></div>
           )}
         </div>
       </div>
 
       {quote.halt && (
         <div className="halt-banner">
-          ⛔ <b>{quote.halt.scope === 'MARKET' ? 'MARKET-WIDE HALT' : 'TRADING HALTED'}</b> — {quote.halt.reason}. Market orders blocked.
-          {haltLeft !== null && haltLeft > 0 ? <> Resumes in <span className="mono">{fmtCountdown(haltLeft)}</span></> : null}
+          ⛔ <b>{quote.halt.scope === 'MARKET' ? 'TA-35 CIRCUIT BREAKER' : 'VOLATILITY INTERRUPTION'}</b> — {quote.halt.reason}. Market orders blocked.
+          {quote.halt.until >= END_OF_DAY_HALT ? (
+            <> No further trading today.</>
+          ) : haltLeft !== null && haltLeft > 0 ? (
+            <> Re-opening auction in <span className="mono">{fmtCountdown(haltLeft)}</span></>
+          ) : null}
         </div>
       )}
 
-      <PriceChart points={history} prevClose={quote.prevClose} decimals={dec} />
+      <PriceChart points={history} prevClose={quote.prevClose} fmt={px} />
 
       <div className="center-bottom">
         <div className="book">
           <div className="panel-head">
             <h3>Order book</h3>
             <span className="muted small">
-              spread {fmtPrice(quote.spread, dec)}
+              spread {px(quote.spread)}
               {quote.last > 0 ? ` (${((quote.spread / quote.last) * 10_000).toFixed(1)} bps)` : ''}
             </span>
           </div>
@@ -93,8 +104,8 @@ export function InstrumentPanel({ instrument, quote, history, session, simulator
                       {b && <span className="bar bar-bid" style={{ width: `${(b.qty / maxQty) * 100}%` }} />}
                       <span className="rel">{b ? fmtQty(b.qty) : ''}</span>
                     </td>
-                    <td className="r mono up">{b ? fmtPrice(b.price, dec) : ''}</td>
-                    <td className="mono down">{a ? fmtPrice(a.price, dec) : ''}</td>
+                    <td className="r mono up">{b ? px(b.price) : ''}</td>
+                    <td className="mono down">{a ? px(a.price) : ''}</td>
                     <td className="mono depth-cell">
                       {a && <span className="bar bar-ask" style={{ width: `${(a.qty / maxQty) * 100}%` }} />}
                       <span className="rel">{a ? fmtQty(a.qty) : ''}</span>
@@ -107,8 +118,8 @@ export function InstrumentPanel({ instrument, quote, history, session, simulator
           {simulator && (
             <div className="shock-row">
               <span className="muted small">Simulator:</span>
-              <button className="btn-ghost small" onClick={() => onShock(-12)} title="Inject a −12% price shock (tests circuit breakers)">⚡ Shock −12%</button>
-              <button className="btn-ghost small" onClick={() => onShock(12)} title="Inject a +12% price shock">⚡ Shock +12%</button>
+              <button className="btn-ghost small" onClick={() => onShock(-8)} title="Inject a −8% price shock (triggers a TASE volatility interruption)">⚡ Shock −8%</button>
+              <button className="btn-ghost small" onClick={() => onShock(8)} title="Inject a +8% price shock (triggers a TASE volatility interruption)">⚡ Shock +8%</button>
             </div>
           )}
         </div>

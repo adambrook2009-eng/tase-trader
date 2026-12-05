@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { Instrument, Quote } from '../../shared/types';
-import { decimalsForTick, fmtCompact, fmtPct, signClass } from '../lib/format';
+import { fmtCompact, fmtPct, getPriceUnit, PHASE_LABEL, pxFormatter, signClass } from '../lib/format';
 import { PriceCell } from './PriceCell';
 
 type Filter = 'ALL' | 'EQUITY' | 'DUAL' | 'ETF' | 'BOND';
@@ -54,7 +54,7 @@ export function Watchlist({ instruments, quotes, selected, onSelect }: Props) {
           <thead>
             <tr>
               <th>Symbol</th>
-              <th className="r">Last</th>
+              <th className="r" title="Shares & ETFs: agorot (as quoted on TASE) or ₪; bonds: per ₪100 nominal">Last ({getPriceUnit() === 'AG' ? 'ag' : '₪'})</th>
               <th className="r">Chg%</th>
               <th className="r">Vol</th>
             </tr>
@@ -62,24 +62,27 @@ export function Watchlist({ instruments, quotes, selected, onSelect }: Props) {
           <tbody>
             {rows.map((i) => {
               const q = quotes[i.symbol];
-              const dec = decimalsForTick(i.tickSize);
+              const fmt = pxFormatter(i);
               return (
                 <tr key={i.symbol} className={`clickable ${selected === i.symbol ? 'selected' : ''}`} onClick={() => onSelect(i.symbol)}>
                   <td>
                     <div className="sym">
                       {i.symbol}
                       {i.dualListed && <span className="tag tag-dual" title={`${i.dualListed.venue}: ${i.dualListed.usSymbol}`}>DL</span>}
-                      {q?.halt && <span className="tag tag-halt">HALT</span>}
+                      {q?.halt && <span className="tag tag-halt" title={q.halt.reason}>{q.halt.scope === 'MARKET' ? 'HALT' : 'INTERRUPT'}</span>}
+                      {q && !q.halt && (q.phase === 'PRE_OPENING' || q.phase === 'OPENING_AUCTION') && (
+                        <span className="tag" title={PHASE_LABEL[q.phase]}>PRE</span>
+                      )}
                     </div>
                     <div className="muted tiny ellipsis">{i.name}</div>
                   </td>
                   <td className="r">
                     {q?.indicativePrice != null ? (
-                      <span title="Indicative auction price" className="muted">
-                        <PriceCell value={q.indicativePrice} decimals={dec} className="italic" />
+                      <span title="Theoretical (indicative) auction price" className="muted">
+                        <PriceCell value={q.indicativePrice} fmt={fmt} className="italic" />
                       </span>
                     ) : (
-                      <PriceCell value={q?.last ?? null} decimals={dec} />
+                      <PriceCell value={q?.last ?? null} fmt={fmt} />
                     )}
                   </td>
                   <td className={`r mono ${signClass(q?.change ?? 0)}`}>{fmtPct(q?.changePct)}</td>

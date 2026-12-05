@@ -21,7 +21,32 @@ export const TRADING_PHASES: readonly TradingPhase[] = [
   'TAL',
 ];
 
-export type DayType = 'FULL' | 'HALF' | 'CLOSED';
+/**
+ * FULL    Mon–Thu, TAL ends 17:30
+ * HALF    Friday, TAL ends 13:50
+ * INTERIM Chol HaMoed Pesach/Sukkot (not Friday), TAL ends 14:30
+ */
+export type DayType = 'FULL' | 'HALF' | 'INTERIM' | 'CLOSED';
+
+/**
+ * TASE opening groups. A: shares in the Tamar universe + share-market ETFs (opening 09:59–10:00),
+ * B: other shares / convertibles (opening 10:15), BOND: bonds, T-bills, bond-market ETFs (09:55–09:56).
+ */
+export type TradingGroup = 'A' | 'B' | 'BOND';
+
+/** Daily timetable after the random sub-minute windows have been drawn. All epoch ms. */
+export interface DayTimeline {
+  date: string;
+  dayType: Exclude<DayType, 'CLOSED'>;
+  preOpening: number;
+  /** Start of each group's opening window (orders still accepted until the uncross) */
+  openingWindow: Record<TradingGroup, number>;
+  /** Scheduled opening uncross per group (random within the window) */
+  opening: Record<TradingGroup, number>;
+  preClosing: number;
+  closingAuction: number;
+  end: number;
+}
 
 export interface SessionState {
   /** Market-clock time (epoch ms). In replay mode this is virtual time. */
@@ -40,6 +65,8 @@ export interface SessionState {
   nextPhase: TradingPhase | null;
   nextPhaseAt: number | null;
   msToNextPhase: number | null;
+  /** Today's timetable (null on non-trading days) */
+  timeline: DayTimeline | null;
 }
 
 export type ClockMode = 'REAL' | 'REPLAY';
@@ -60,20 +87,33 @@ export interface Instrument {
   sector?: string;
   dualListed?: { venue: 'NASDAQ' | 'NYSE'; usSymbol: string };
   indices: IndexId[];
+  tradingGroup: TradingGroup;
+  /** Row of TASE's price-tolerance table used by the volatility safeguard */
+  volatilityClass: VolatilityClass;
   tickSize: number;
   lotSize: number;
   currency: 'ILS';
 }
+
+export type VolatilityClass = 'TA35' | 'TA90' | 'TAMAR_OTHER' | 'NON_TAMAR' | 'ETF' | 'GOV_BOND' | 'CORP_BOND';
 
 export interface BookLevel {
   price: number;
   qty: number;
 }
 
+/** HaltStatus.until value meaning "halted until the end of the trading day" */
+export const END_OF_DAY_HALT = Number.MAX_SAFE_INTEGER;
+
 export interface HaltStatus {
+  /**
+   * SYMBOL: volatility interruption of one security (5–6 min, then a re-opening auction)
+   * MARKET: TA-35 circuit breaker on the equities market (8% → 30 min, 12% → rest of day)
+   */
   scope: 'SYMBOL' | 'MARKET';
   reason: string;
   since: number;
+  /** Planned end. Number.MAX_SAFE_INTEGER = halted until the end of the trading day. */
   until: number;
   /** Move (%) that triggered the halt */
   triggerPct: number;
@@ -111,6 +151,8 @@ export interface Quote {
   /** Official closing price, set by the closing auction; TAL executes here */
   closingPrice: number | null;
   halt: HaltStatus | null;
+  /** Phase of this instrument (bonds and group B open at different times than group A) */
+  phase: TradingPhase;
   dual?: DualListingInfo;
   ts: number;
 }
@@ -173,7 +215,8 @@ export interface Order extends OrderRequest {
   warnings: string[];
 }
 
-export type Liquidity = 'OPENING_AUCTION' | 'CONTINUOUS' | 'CLOSING_AUCTION' | 'TAL';
+/** REOPENING_AUCTION: auction after a volatility interruption or market-wide halt */
+export type Liquidity = 'OPENING_AUCTION' | 'CONTINUOUS' | 'REOPENING_AUCTION' | 'CLOSING_AUCTION' | 'TAL';
 
 export interface Fill {
   id: string;

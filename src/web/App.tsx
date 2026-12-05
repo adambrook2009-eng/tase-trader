@@ -5,13 +5,33 @@ import { OrderTicket } from './components/OrderTicket';
 import { Toasts, type Toast } from './components/Toasts';
 import { TopBar } from './components/TopBar';
 import { Watchlist } from './components/Watchlist';
+import { setPriceUnit, type PriceUnit } from './lib/format';
 import { useTaseStream } from './lib/useTaseStream';
 
 let localToastSeq = 0;
 
+function savedUnit(): PriceUnit {
+  try {
+    return localStorage.getItem('priceUnit') === 'ILS' ? 'ILS' : 'AG';
+  } catch {
+    return 'AG';
+  }
+}
+
 export function App() {
   const { state, request, dismissAlert } = useTaseStream();
   const [selected, setSelected] = useState('TEVA');
+  const [unit, setUnit] = useState<PriceUnit>(savedUnit);
+  // Module-level display setting read by the formatters; set before children render.
+  setPriceUnit(unit);
+  const changeUnit = (u: PriceUnit) => {
+    setUnit(u);
+    try {
+      localStorage.setItem('priceUnit', u);
+    } catch {
+      /* storage unavailable */
+    }
+  };
   const [localToasts, setLocalToasts] = useState<Toast[]>([]);
 
   useEffect(() => {
@@ -49,7 +69,7 @@ export function App() {
 
   return (
     <div className="app">
-      <TopBar session={state.session} feed={state.feed} indices={state.indices} status={state.status} />
+      <TopBar session={state.session} feed={state.feed} indices={state.indices} status={state.status} unit={unit} onUnit={changeUnit} />
       {state.status !== 'open' && (
         <div className="conn-banner">{state.status === 'connecting' ? 'Connecting to market stream…' : 'Disconnected — reconnecting…'}</div>
       )}
@@ -84,7 +104,9 @@ export function App() {
       </main>
       <footer className="footer muted tiny">
         {__STANDALONE__ ? 'Standalone demo — the exchange simulator runs entirely in your browser; reloading resets the account. ' : ''}
-        {state.feed?.connection === 'SIMULATED' ? 'SIMULATED market data — synthetic prices, not real TASE quotes. ' : ''}
+        {state.feed?.connection === 'SIMULATED'
+          ? 'SIMULATED market data — starts from TASE closing prices of 4 Dec 2026, then moves synthetically; not real-time TASE quotes. Trading rules follow the official TASE timetable, volatility safeguard and TA-35 circuit breakers. '
+          : ''}
         Tax figures are estimates, not tax advice. · {state.feed?.brokerName}
       </footer>
       <Toasts toasts={toasts} onDismiss={dismiss} />
