@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Blotter } from './components/Blotter';
 import { InstrumentPanel } from './components/InstrumentPanel';
+import { LiveMarket } from './components/live/LiveMarket';
 import { OrderTicket } from './components/OrderTicket';
 import { Toasts, type Toast } from './components/Toasts';
 import { TopBar } from './components/TopBar';
@@ -34,6 +35,21 @@ export function App() {
     }
   };
   const [localToasts, setLocalToasts] = useState<Toast[]>([]);
+  const [view, setView] = useState<'trade' | 'live'>(() => {
+    try {
+      return localStorage.getItem('view') === 'live' ? 'live' : 'trade';
+    } catch {
+      return 'trade';
+    }
+  });
+  const changeView = (v: 'trade' | 'live') => {
+    setView(v);
+    try {
+      localStorage.setItem('view', v);
+    } catch {
+      /* storage unavailable */
+    }
+  };
 
   useEffect(() => {
     if (state.instruments.length && !state.instruments.some((i) => i.symbol === selected)) setSelected(state.instruments[0]!.symbol);
@@ -92,6 +108,23 @@ export function App() {
       {state.status !== 'open' && (
         <div className="conn-banner">{state.status === 'connecting' ? 'Connecting to market stream…' : 'Disconnected — reconnecting…'}</div>
       )}
+      <nav className="view-nav">
+        <button className={`tab ${view === 'trade' ? 'active' : ''}`} onClick={() => changeView('trade')}>
+          Trading (simulator)
+        </button>
+        <button className={`tab ${view === 'live' ? 'active' : ''}`} onClick={() => changeView('live')}>
+          Real market · TASE live data
+        </button>
+      </nav>
+      {view === 'live' ? (
+        <LiveMarket
+          known={(s) => state.instruments.some((i) => i.symbol === s)}
+          onTrade={(s) => {
+            setSelected(s);
+            changeView('trade');
+          }}
+        />
+      ) : (
       <main className="layout">
         <Watchlist instruments={state.instruments} quotes={state.quotes} perf={perf} selected={selected} onSelect={setSelected} />
         <InstrumentPanel
@@ -122,6 +155,7 @@ export function App() {
           onSelect={setSelected}
         />
       </main>
+      )}
       <footer className="footer muted tiny">
         {__STANDALONE__ ? 'Standalone demo — the exchange simulator runs entirely in your browser; reloading resets the account. ' : ''}
         {state.feed?.connection === 'SIMULATED'

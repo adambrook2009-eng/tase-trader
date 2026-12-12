@@ -24,6 +24,19 @@ The chart is a full charting workspace:
 
 Candles come from the server (`getBars` message): 1-minute bars for the last 3 days and about 260 daily bars. History before the simulator start is synthetic. Rendering uses the open-source [lightweight-charts](https://github.com/tradingview/lightweight-charts) library (Apache-2.0).
 
+## Real market data (free, no registration)
+
+The **Real market · TASE live data** tab and the **Real chart / Technicals / Company** tabs above the chart show real TASE data, delayed. It comes from TradingView's free embed widgets, which the browser loads directly from TradingView. The app does not copy, store or redistribute this data, and the simulator does not use it. The tab includes:
+
+- a ticker tape of TA-35, TA-125, TA-90, USD/ILS, EUR/ILS and the largest stocks;
+- a screener of every TASE stock, with presets (largest, most active, gainers, losers, high dividend, overbought and oversold) and column sets (performance, valuation, dividends, margins, income, balance sheet, oscillators, moving averages);
+- the most active stocks, gainers and losers;
+- TA-35 and all-TASE heatmaps, coloured by day, week, month, YTD or year;
+- an economic calendar for Israel and the US, shekel cross rates, and Tel Aviv and world indices;
+- for any TASE stock: a real interactive chart, a technical-analysis gauge, a price overview, the company profile and financials, plus links to TradingView, Investing.com, Google Finance, Yahoo Finance, TASE, Maya and news.
+
+Investing.com has no public API, and its calendar widget refuses to load without an account, so it appears only as links. The official TASE Data Hub API requires registration and an API key, so it is not used.
+
 ---
 
 ## Live demo

@@ -168,6 +168,28 @@ td.sym { display: table-cell; }
 .perf-item { display: inline-flex; align-items: center; gap: 4px; }
 .perf-item .pct-badge { min-width: 0; font-size: 11px; }
 
+/* ── Real-market views (TradingView widgets) ── */
+.view-nav { display: flex; gap: 4px; padding: 4px 14px 0; border-bottom: 1px solid var(--border); background: var(--panel); }
+.view-nav .tab { font-weight: 600; }
+.live-market { padding: 8px; display: flex; flex-direction: column; gap: 8px; }
+.live-grid { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 8px; }
+.live-screener, .live-lookup { grid-column: 1 / -1; }
+.live-controls { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.live-controls select { background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; padding: 2px 6px; font-size: 12px; }
+@media (max-width: 1000px) { .live-grid { grid-template-columns: 1fr; } }
+.tv-widget { width: 100%; min-width: 0; overflow: hidden; }
+/* The page is color-scheme: dark; a mismatch with the widget iframe makes the browser paint it opaque white */
+.tv-widget, .tv-widget iframe { color-scheme: normal; }
+.tv-attr { text-align: right; padding: 2px 4px; }
+.tv-attr a { color: var(--accent); }
+.chart-tabs { display: flex; align-items: center; gap: 2px; margin-bottom: 4px; border-bottom: 1px solid var(--border); }
+.research-box { border: 1px solid var(--border); border-radius: 6px; padding: 4px; background: #0f1522; }
+.research-2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 6px; }
+@media (max-width: 900px) { .research-2 { grid-template-columns: 1fr; } }
+.research-links { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; padding: 5px 2px; }
+.research-links a { color: var(--accent); text-decoration: none; }
+.research-links a:hover { text-decoration: underline; }
+
 /* ── Instrument / chart ── */
 .inst-head { display: flex; gap: 20px; align-items: flex-start; flex-wrap: wrap; margin-bottom: 8px; }
 .inst-title { font-size: 20px; font-weight: 800; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }

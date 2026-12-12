@@ -4,8 +4,18 @@ import { END_OF_DAY_HALT } from '../../shared/types';
 import { displayStep, fmtCompact, fmtCountdown, fmtIls, fmtPct, fmtPrice, fmtQty, PHASE_LABEL, pxFormatter, signClass, unitLabel } from '../lib/format';
 import type { Response } from '../lib/useTaseStream';
 import { TradingChart } from './chart/TradingChart';
+import { ResearchLinks, StockResearch, type ResearchView } from './live/StockResearch';
+import { TvAttribution } from './live/TvWidget';
+import { useEffect, useState } from 'react';
 
-const GROUP_LABEL = { A: 'opening group A', B: 'opening group B', BOND: 'bonds (opening 09:55–09:56)' } as const;
+const CHART_TABS: { id: 'sim' | ResearchView; label: string; title: string }[] = [
+  { id: 'sim', label: 'Simulator chart', title: 'Chart of the simulated market you trade in (drawing tools, indicators)' },
+  { id: 'chart', label: 'Real chart', title: 'Real TASE price chart (TradingView widget, delayed)' },
+  { id: 'tech', label: 'Technicals', title: 'Real technical-analysis summary and price overview' },
+  { id: 'company', label: 'Company', title: 'Company profile and financials' },
+];
+
+const GROUP_LABEL ={ A: 'opening group A', B: 'opening group B', BOND: 'bonds (opening 09:55–09:56)' } as const;
 
 interface Props {
   instrument: Instrument | undefined;
@@ -18,6 +28,21 @@ interface Props {
 }
 
 export function InstrumentPanel({ instrument, quote, perf, session, simulator, onShock, request }: Props) {
+  const [tab, setTab] = useState<'sim' | ResearchView>(() => {
+    try {
+      const v = localStorage.getItem('chartTab');
+      return v === 'chart' || v === 'tech' || v === 'company' ? v : 'sim';
+    } catch {
+      return 'sim';
+    }
+  });
+  useEffect(() => {
+    try {
+      localStorage.setItem('chartTab', tab);
+    } catch {
+      /* ignore */
+    }
+  }, [tab]);
   if (!instrument || !quote) return <section className="panel center-panel muted">Select an instrument</section>;
   const px = pxFormatter(instrument);
   const maxQty = Math.max(1, ...quote.depth.bids.map((l) => l.qty), ...quote.depth.asks.map((l) => l.qty));
@@ -87,7 +112,26 @@ export function InstrumentPanel({ instrument, quote, perf, session, simulator, o
         </div>
       )}
 
-      <TradingChart instrument={instrument} quote={quote} session={session} request={request} />
+      {instrument.assetClass === 'EQUITY' && (
+        <div className="chart-tabs">
+          {CHART_TABS.map((t) => (
+            <button key={t.id} className={`tab ${tab === t.id ? 'active' : ''}`} onClick={() => setTab(t.id)} title={t.title}>
+              {t.label}
+            </button>
+          ))}
+          <span className="spacer" />
+          {tab !== 'sim' && <span className="tag tag-dual">REAL TASE DATA · delayed</span>}
+        </div>
+      )}
+      {tab === 'sim' || instrument.assetClass !== 'EQUITY' ? (
+        <TradingChart instrument={instrument} quote={quote} session={session} request={request} />
+      ) : (
+        <div className="research-box">
+          <StockResearch symbol={instrument.symbol} view={tab} />
+          <TvAttribution />
+        </div>
+      )}
+      {instrument.assetClass === 'EQUITY' && <ResearchLinks symbol={instrument.symbol} name={instrument.name} />}
 
       <div className="center-bottom">
         <div className="book">
