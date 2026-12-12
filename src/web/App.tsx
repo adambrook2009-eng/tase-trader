@@ -5,6 +5,7 @@ import { OrderTicket } from './components/OrderTicket';
 import { Toasts, type Toast } from './components/Toasts';
 import { TopBar } from './components/TopBar';
 import { Watchlist } from './components/Watchlist';
+import type { PerformanceRefs } from '../shared/types';
 import { setPriceUnit, type PriceUnit } from './lib/format';
 import { useTaseStream } from './lib/useTaseStream';
 
@@ -37,6 +38,24 @@ export function App() {
   useEffect(() => {
     if (state.instruments.length && !state.instruments.some((i) => i.symbol === selected)) setSelected(state.instruments[0]!.symbol);
   }, [state.instruments, selected]);
+
+  // Multi-period performance references (week / month / year…); refreshed per session and every minute
+  const [perf, setPerf] = useState<PerformanceRefs>({});
+  const connected = state.status === 'open';
+  useEffect(() => {
+    if (!connected) return undefined;
+    let live = true;
+    const load = () =>
+      request<PerformanceRefs>({ type: 'getPerformance' }).then((r) => {
+        if (live && r.ok && r.data) setPerf(r.data);
+      });
+    void load();
+    const iv = setInterval(load, 60_000);
+    return () => {
+      live = false;
+      clearInterval(iv);
+    };
+  }, [connected, request, state.session?.localDate, state.session?.phase === 'CLOSED']);
 
   const instrument = state.instruments.find((i) => i.symbol === selected);
   const quote = state.quotes[selected];
@@ -74,10 +93,11 @@ export function App() {
         <div className="conn-banner">{state.status === 'connecting' ? 'Connecting to market stream…' : 'Disconnected — reconnecting…'}</div>
       )}
       <main className="layout">
-        <Watchlist instruments={state.instruments} quotes={state.quotes} selected={selected} onSelect={setSelected} />
+        <Watchlist instruments={state.instruments} quotes={state.quotes} perf={perf} selected={selected} onSelect={setSelected} />
         <InstrumentPanel
           instrument={instrument}
           quote={quote}
+          perf={perf}
           session={state.session}
           simulator={state.feed?.brokerMode === 'SIMULATOR'}
           onShock={shock}

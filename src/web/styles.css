@@ -46,7 +46,7 @@ h2, h3 { margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.02em; t
   display: grid;
   gap: 8px;
   padding: 8px;
-  grid-template-columns: 300px minmax(0, 1fr) 310px;
+  grid-template-columns: 320px minmax(0, 1fr) 310px;
   grid-template-rows: minmax(560px, auto) minmax(260px, 1fr);
   grid-template-areas:
     'watch center ticket'
@@ -150,6 +150,24 @@ td.sym { display: table-cell; }
 .chip { background: transparent; border: 1px solid var(--border); border-radius: 999px; padding: 2px 9px; cursor: pointer; font-size: 12px; color: var(--muted); }
 .chip.active { border-color: var(--accent); color: var(--accent); background: rgba(96, 165, 250, 0.1); }
 
+.period-bar { display: flex; align-items: center; gap: 3px; margin-bottom: 6px; }
+.period-btn { background: transparent; border: 1px solid transparent; border-radius: 4px; padding: 1px 6px; font-size: 11px; cursor: pointer; color: var(--muted); font-weight: 600; }
+.period-btn:hover { color: var(--text); }
+.period-btn.active { color: var(--accent); border-color: var(--accent); background: rgba(96, 165, 250, 0.1); }
+.grid th.sortable { cursor: pointer; user-select: none; }
+.grid th.sortable:hover { color: var(--text); }
+.watchlist .grid td, .watchlist .grid th { padding: 4px 4px; }
+.watchlist .ellipsis { max-width: 105px; }
+.watchlist .grid table, .watchlist table.grid { table-layout: auto; }
+.pct-badge { display: inline-block; min-width: 58px; text-align: center; padding: 1px 4px; border-radius: 4px; font-size: 11.5px; font-weight: 700; font-family: 'JetBrains Mono', 'Cascadia Mono', Consolas, monospace; font-variant-numeric: tabular-nums; }
+.pct-up { background: rgba(34, 197, 94, 0.16); color: #4ade80; }
+.pct-down { background: rgba(239, 68, 68, 0.16); color: #f87171; }
+.pct-flat { background: rgba(125, 138, 163, 0.12); color: var(--muted); }
+.pct-theo { font-style: italic; opacity: 0.8; outline: 1px dashed currentColor; outline-offset: -1px; }
+.perf-strip { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 6px; }
+.perf-item { display: inline-flex; align-items: center; gap: 4px; }
+.perf-item .pct-badge { min-width: 0; font-size: 11px; }
+
 /* ── Instrument / chart ── */
 .inst-head { display: flex; gap: 20px; align-items: flex-start; flex-wrap: wrap; margin-bottom: 8px; }
 .inst-title { font-size: 20px; font-weight: 800; display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
@@ -175,25 +193,25 @@ td.sym { display: table-cell; }
 .menu-item:hover { background: rgba(96, 165, 250, 0.1); }
 .chart-body { display: flex; min-height: 0; }
 .draw-toolbar { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 4px 3px; border-right: 1px solid var(--border); width: 38px; flex: none; }
-.tool-btn { width: 30px; height: 28px; background: transparent; border: 1px solid transparent; border-radius: 5px; cursor: pointer; font-size: 15px; line-height: 1; color: var(--text); display: flex; align-items: center; justify-content: center; }
+.tool-btn { width: 30px; height: 25px; background: transparent; border: 1px solid transparent; border-radius: 5px; cursor: pointer; font-size: 15px; line-height: 1; color: var(--text); display: flex; align-items: center; justify-content: center; }
 .tool-btn:hover:not(:disabled) { background: var(--panel-2); border-color: var(--border); }
 .tool-btn.active { background: rgba(96, 165, 250, 0.18); border-color: var(--accent); color: var(--accent); }
 .tool-btn:disabled { opacity: 0.35; cursor: default; }
-.tool-sep { width: 22px; height: 1px; background: var(--border); margin: 3px 0; }
+.tool-sep { width: 22px; height: 1px; background: var(--border); margin: 2px 0; }
 .swatches { display: flex; gap: 4px; }
 .swatch { width: 16px; height: 16px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; padding: 0; }
 .swatch.active { border-color: #fff; }
-.chart-area { position: relative; flex: 1; min-width: 0; height: 500px; }
-.draw-toolbar { max-height: 500px; overflow-y: auto; }
+.chart-area { position: relative; flex: 1; min-width: 0; height: 520px; }
+.draw-toolbar { max-height: 520px; overflow-y: auto; scrollbar-width: none; }
 .chart-box { position: absolute; inset: 0; }
 .chart-legend { position: absolute; top: 6px; left: 8px; z-index: 3; pointer-events: none; background: rgba(15, 21, 34, 0.75); padding: 2px 6px; border-radius: 4px; }
 .chart-loading { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; z-index: 2; }
-.draw-layer { position: absolute; top: 0; left: 0; z-index: 4; overflow: hidden; }
-.draw-layer.drawing { cursor: crosshair; }
-.chart-area:has(.draw-layer.drawing) .chart-box { cursor: crosshair; }
-.draw-label { font-size: 11px; font-family: Consolas, monospace; paint-order: stroke; stroke: #0f1522; stroke-width: 3px; }
-.draw-text { font-size: 14px; font-weight: 600; paint-order: stroke; stroke: #0f1522; stroke-width: 3px; }
-.draw-handle { fill: #0f1522; stroke: #fff; stroke-width: 1.5; }
+.chart-area.drawing .chart-box, .chart-area.drawing .chart-box * { cursor: crosshair !important; }
+.tool-cell { display: flex; flex-direction: column; align-items: center; }
+.float-bar { position: absolute; top: 34px; left: 50%; transform: translateX(-50%); z-index: 6; display: flex; align-items: center; gap: 4px; padding: 3px 6px; background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45); }
+.float-bar select { background: var(--panel); border: 1px solid var(--border); border-radius: 4px; font-size: 11px; padding: 1px 2px; }
+.float-bar .tool-btn { width: 26px; height: 24px; font-size: 13px; }
+.text-editor { position: absolute; z-index: 7; min-width: 180px; background: rgba(15, 21, 34, 0.95); border: 1px solid var(--accent); border-radius: 4px; padding: 3px 6px; font-weight: 600; font-size: 14px; outline: none; }
 .chart-foot { padding: 3px 8px; border-top: 1px solid var(--border); }
 @media (max-width: 760px) { .chart-area { height: 360px; } }
 

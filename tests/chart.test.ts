@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { Bar, Quote } from '../src/shared/types';
 import { buildCandles, israelOffsetMs, toChartTime } from '../src/web/lib/bars';
-import { extendLine } from '../src/web/components/chart/drawings';
+import { distToSegment, extendLine } from '../src/web/components/chart/drawings';
+import { DEFAULT_INSTRUMENTS } from '../src/server/market-stream/instruments';
 import { bollinger, ema, heikinAshi, macd, rsi, sma, vwap } from '../src/web/lib/indicators';
 
 const close = (xs: (number | null)[], ys: number[]) => xs.forEach((x, i) => expect(x).toBeCloseTo(ys[i]!, 9));
@@ -66,6 +67,18 @@ describe('indicators', () => {
   });
 });
 
+describe('instrument universe', () => {
+  it('models all 35 TA-35 members (weights ≈ 100%) and the TA-90 stocks', () => {
+    const ta35 = DEFAULT_INSTRUMENTS.filter((i) => i.indices.includes('TA-35'));
+    expect(ta35).toHaveLength(35);
+    expect(ta35.reduce((a, i) => a + i.indexWeight, 0)).toBeCloseTo(100, 0);
+    const ta90 = DEFAULT_INSTRUMENTS.filter((i) => i.indices.includes('TA-90'));
+    expect(ta90.length).toBeGreaterThanOrEqual(60);
+    expect(ta90.every((i) => i.volatilityClass === 'TA90' && i.tradingGroup === 'A' && (i.marketCapB ?? 0) > 0)).toBe(true);
+    expect(new Set(DEFAULT_INSTRUMENTS.map((i) => i.symbol)).size).toBe(DEFAULT_INSTRUMENTS.length);
+  });
+});
+
 describe('candles', () => {
   const at = (iso: string) => Date.parse(iso);
   const m = (iso: string, o: number, c: number, v = 10): Bar => ({ t: at(iso), o, h: Math.max(o, c), l: Math.min(o, c), c, v });
@@ -106,5 +119,11 @@ describe('candles', () => {
     expect(r.b.x).toBeGreaterThan(100);
     const e = extendLine({ x: 10, y: 10 }, { x: 20, y: 20 }, 100, 100, true);
     expect(e.a.x).toBeLessThan(0);
+  });
+
+  it('distToSegment (hit testing)', () => {
+    expect(distToSegment({ x: 5, y: 3 }, { x: 0, y: 0 }, { x: 10, y: 0 })).toBe(3);
+    expect(distToSegment({ x: 13, y: 4 }, { x: 0, y: 0 }, { x: 10, y: 0 })).toBe(5);
+    expect(distToSegment({ x: 1, y: 1 }, { x: 0, y: 0 }, { x: 0, y: 0 })).toBeCloseTo(Math.SQRT2, 9);
   });
 });

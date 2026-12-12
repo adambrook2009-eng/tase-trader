@@ -144,6 +144,9 @@ export class FakeFeed implements MarketDataFeed {
   getBars(): undefined {
     return undefined;
   }
+  getPerformance(): Record<string, never> {
+    return {};
+  }
   getPhase(): TradingPhase {
     return this.phase;
   }

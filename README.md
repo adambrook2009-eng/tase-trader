@@ -13,7 +13,13 @@ The chart is a full charting workspace:
 - **Timeframes** 1m · 5m · 15m · 1h · 1D · 1W, with zoom (wheel) and pan (drag).
 - **Chart types**: candles, hollow candles, Heikin-Ashi, OHLC bars, line, area.
 - **Indicators**: Volume, SMA 20/50, EMA 20, Bollinger Bands, VWAP, RSI 14 and MACD (each in its own pane).
-- **Drawing tools**: trend line, ray, extended line, horizontal and vertical lines, rectangle, Fibonacci retracement, measure (price change, % and bars), text notes and a free brush. Drawings can be selected, moved, recoloured, deleted (Del) and undone (Ctrl+Z). A magnet snaps points to open, high, low or close. Drawings are saved per symbol in the browser.
+- **Drawing tools**: trend line, ray, extended line, arrow, horizontal line and ray, vertical line, rectangle, Fibonacci retracement, measure (price change, %, bars and time), text notes and a free brush.
+  - Drawings are rendered inside the chart canvas (a lightweight-charts series primitive). They stay attached to the candles while you pan, zoom or drag the price scale, use crisp device-pixel lines, and show their prices and times on the axes when selected.
+  - Points snap to candles. The optional magnet (or holding Ctrl) snaps to open, high, low or close. Shift draws a horizontal line.
+  - Two-point tools work as click-click or press-drag-release. "Keep drawing" mode lets you draw several shapes in a row.
+  - Hovering highlights a drawing. You can select, move, reshape by its handles, recolour, change width, duplicate, delete (Del) and undo (Ctrl+Z). Double-click a note to edit it.
+  - Drawings are saved per symbol in the browser.
+- **Watchlist performance**: a coloured change badge next to every stock for 1D, 1W, 1M, 3M, YTD or 1Y, with sorting by gainers and losers and by turnover. Before the opening it shows the theoretical change. The instrument header shows all periods at once (`getPerformance` message).
 - **PNG screenshot** (including drawings) and full-screen mode.
 
 Candles come from the server (`getBars` message): 1-minute bars for the last 3 days and about 260 daily bars. History before the simulator start is synthetic. Rendering uses the open-source [lightweight-charts](https://github.com/tradingview/lightweight-charts) library (Apache-2.0).
@@ -190,7 +196,8 @@ Opening windows by group: **group A** (Tamar-universe shares, share ETFs) 09:59�
 ### Prices, ticks and the universe
 
 - Shares are quoted in agorot. The tick depends on the price: < 10 ₪ → 0.1 ag, 10–100 ₪ → 1 ag, ≥ 100 ₪ → 10 ag. TASE does not publish this table on the pages above; it was inferred from TASE quotes.
-- The universe holds 28 of the 35 TA-35 constituents, with the index weights of 1 Dec 2026. The remaining 10.6% (CYBR, NVPT, MGOR, MLSR, NWMD, DORL, SPEN) and TA-90 are modelled as hidden baskets. TA-125 ≈ 80% TA-35 + 20% TA-90. Also included: index-tracking ETFs and two government bonds.
+- The universe holds all 35 TA-35 constituents, with the index weights of 1 Dec 2026, and about 65 of the largest TA-90 stocks (TA-125 members outside the TA-35, chosen by market cap): 105 instruments in total. Starting prices for the 7 later-added TA-35 members and the TA-90 stocks are from around 11 Dec 2026.
+- TA-90 is market-cap weighted over the modelled members, plus a hidden basket for the rest. TA-125 ≈ 80% TA-35 + 20% TA-90. Also included: index-tracking ETFs and two government bonds.
 - Starting prices are TASE closing prices around 4 Dec 2026, with indices at TA-35 4,175.35, TA-125 4,088 and TA-90 ≈ 3,874. USD/ILS uses the Bank of Israel rate of 3.291. **From there on the prices are simulated.**
 
 ### Risk checks
@@ -243,7 +250,7 @@ See [.env.example](.env.example). The main settings:
 
 ## Tests
 
-`npm test` runs 132 tests:
+`npm test` runs 135 tests:
 
 | File | Covers |
 |---|---|

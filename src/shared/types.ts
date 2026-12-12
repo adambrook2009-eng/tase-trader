@@ -196,6 +196,12 @@ export interface BarsResponse {
   syntheticBefore: number;
 }
 
+/** Performance periods shown in the watchlist (1D comes from the live quote) */
+export type PerfPeriod = '1W' | '1M' | '3M' | 'YTD' | '1Y';
+
+/** Reference closes (ILS) per symbol and period: change % = last / ref − 1 */
+export type PerformanceRefs = Record<string, Partial<Record<PerfPeriod, number>>>;
+
 // ─── Orders & executions ────────────────────────────────────────────────────
 
 export type Side = 'BUY' | 'SELL';
@@ -378,4 +384,5 @@ export type ClientMessage =
   | { type: 'cancelOrder'; requestId: string; orderId: string }
   | { type: 'simShock'; requestId: string; symbol: string; pct: number }
   | { type: 'getBars'; requestId: string; symbol: string; since?: number }
+  | { type: 'getPerformance'; requestId: string }
   | { type: 'ping'; requestId: string };

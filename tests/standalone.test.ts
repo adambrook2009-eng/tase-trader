@@ -3,7 +3,7 @@
  * Verify it speaks the same protocol as the WebSocket server.
  */
 import { afterAll, describe, expect, it } from 'vitest';
-import type { BarsResponse, Order, ServerMessage } from '../src/shared/types';
+import type { BarsResponse, Order, PerformanceRefs, ServerMessage } from '../src/shared/types';
 import { LocalSocket } from '../src/web/lib/localSocket';
 
 const sockets: LocalSocket[] = [];
@@ -69,6 +69,20 @@ describe('standalone in-browser engine', () => {
     const inc = (await ask('b2', { symbol: 'TEVA', since: last })).data as BarsResponse;
     expect(inc.intraday.every((b) => b.t >= last)).toBe(true);
     expect((await ask('b3', { symbol: 'NOPE' })).ok).toBe(false);
+  });
+
+  it('serves multi-period performance references for every stock', async () => {
+    const { socket, inbox } = await open();
+    await until(() => inbox.some((m) => m.type === 'snapshot'));
+    socket.send(JSON.stringify({ type: 'getPerformance', requestId: 'perf1' }));
+    await until(() => inbox.some((m) => m.type === 'response' && m.requestId === 'perf1'));
+    const r = inbox.find((m): m is Extract<ServerMessage, { type: 'response' }> => m.type === 'response' && m.requestId === 'perf1')!;
+    expect(r.ok).toBe(true);
+    const refs = r.data as PerformanceRefs;
+    for (const sym of ['TEVA', 'CYBR', 'NWMD', 'SAE', 'ISCD']) {
+      const x = refs[sym]!;
+      for (const k of ['1W', '1M', '3M', 'YTD', '1Y'] as const) expect(x[k]).toBeGreaterThan(0);
+    }
   });
 
   it('shares one engine across reconnects', async () => {

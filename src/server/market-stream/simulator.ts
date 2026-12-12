@@ -23,6 +23,8 @@
 import type {
   Bar,
   BarsResponse,
+  PerformanceRefs,
+  PerfPeriod,
   BookLevel,
   HaltStatus,
   IndexId,
@@ -39,7 +41,7 @@ import { closingTurnoverThreshold, tickSizeFor } from '../../shared/tase-rules';
 import type { MarketSchedule } from '../market-schedule/schedule';
 import { addDays as addDaysUtc, getZonedParts, TASE_TIMEZONE } from '../market-schedule/time';
 import { CircuitBreaker, END_OF_DAY, type CircuitBreakerEvent } from './circuit-breaker';
-import { BASE_FX_USD_ILS, INDEX_BASES, isEquityMarket, TA125_MIX, type InstrumentSpec } from './instruments';
+import { BASE_FX_USD_ILS, INDEX_BASES, isEquityMarket, TA125_MIX, TA90_HIDDEN_MCAP_B, type InstrumentSpec } from './instruments';
 import { Rng } from './rng';
 
 const SESSION_SECONDS = 7 * 3600;
@@ -674,6 +676,31 @@ export class MarketSimulator {
     return { symbol, intraday: st.intraday.map(copy), daily: st.daily.map(copy), syntheticBefore: this.historyStart };
   }
 
+  /**
+   * Reference closes for multi-period performance: the close N trading days before the current
+   * session (1W = 5, 1M = 21, 3M = 63, 1Y = 252) and the last close of the previous year (YTD).
+   */
+  getPerformance(): PerformanceRefs {
+    const today = dateUtc(this.sessionDate ?? this.schedule.localDate(this.now));
+    const yearStart = Date.UTC(new Date(today).getUTCFullYear(), 0, 1);
+    const out: PerformanceRefs = {};
+    for (const st of this.states.values()) {
+      const past = st.daily[st.daily.length - 1]?.t === today ? st.daily.slice(0, -1) : st.daily;
+      const n = past.length;
+      if (!n) continue;
+      const back = (k: number) => past[Math.max(0, n - k)]!.c;
+      const refs: Partial<Record<PerfPeriod, number>> = { '1W': back(5), '1M': back(21), '3M': back(63), '1Y': back(252) };
+      for (let i = n - 1; i >= 0; i--) {
+        if (past[i]!.t < yearStart) {
+          refs.YTD = past[i]!.c;
+          break;
+        }
+      }
+      out[st.spec.symbol] = refs;
+    }
+    return out;
+  }
+
   /** Inject a price shock (demo / testing of the volatility safeguard). */
   applyShock(symbol: string, pct: number, now: number): SimEvent[] {
     const st = this.states.get(symbol);
@@ -796,7 +823,16 @@ export class MarketSimulator {
     num += this.residualWeight * (mode === 'last' ? this.residual.last : this.residual.fair);
     den += this.residualWeight;
     const ta35 = INDEX_BASES['TA-35'] * (den > 0 ? num / den : 1);
-    const ta90 = INDEX_BASES['TA-90'] * (mode === 'last' ? this.ta90.last : this.ta90.fair);
+    let n90 = TA90_HIDDEN_MCAP_B * (mode === 'last' ? this.ta90.last : this.ta90.fair);
+    let d90 = TA90_HIDDEN_MCAP_B;
+    for (const st of this.states.values()) {
+      const w = st.spec.marketCapB;
+      if (!w || !st.spec.indices.includes('TA-90')) continue;
+      const p = mode === 'last' ? st.last : this.px(st, st.fair);
+      n90 += w * (p / st.spec.basePrice);
+      d90 += w;
+    }
+    const ta90 = INDEX_BASES['TA-90'] * (n90 / d90);
     const ta125 =
       INDEX_BASES['TA-125'] * (TA125_MIX.ta35 * (ta35 / INDEX_BASES['TA-35']) + TA125_MIX.ta90 * (ta90 / INDEX_BASES['TA-90']));
     return { 'TA-35': ta35, 'TA-125': ta125, 'TA-90': ta90 };

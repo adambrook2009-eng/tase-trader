@@ -1,7 +1,7 @@
 /**
  * Pro chart: candles / bars / line / area / Heikin-Ashi, timeframes 1m–1W, volume, indicators
- * (SMA, EMA, Bollinger, VWAP, RSI, MACD) and drawing tools (trend lines, rays, levels, rectangles,
- * Fibonacci, measure, text, brush) with selection, dragging, undo and per-symbol persistence.
+ * (SMA, EMA, Bollinger, VWAP, RSI, MACD) and drawing tools. Drawings are rendered inside the chart
+ * canvas (DrawingLayer primitive) so they stay glued to candles while panning/zooming/scaling.
  * Rendering uses TradingView's open-source lightweight-charts (Apache-2.0; attribution logo kept).
  */
 import {
@@ -17,18 +17,17 @@ import {
   type IChartApi,
   type ISeriesApi,
   type Logical,
-  type MouseEventParams,
   type SeriesType,
-  type Time,
   type UTCTimestamp,
 } from 'lightweight-charts';
-import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Bar, BarsResponse, Instrument, Quote, SessionState } from '../../../shared/types';
 import { buildCandles, chartDay, isIntraday, TF_SECONDS, TIMEFRAMES, type ChartBar, type Timeframe } from '../../lib/bars';
 import { displayDecimals, displayStep, fmtCompact, fmtPct, fmtPrice, getPriceUnit, toDisplay } from '../../lib/format';
 import { bollinger, ema, heikinAshi, macd, rsi, sma, vwap, type Series } from '../../lib/indicators';
 import type { Response } from '../../lib/useTaseStream';
-import { COLORS, extendLine, FIB_LEVELS, loadDrawings, newId, POINTS_NEEDED, saveDrawings, TOOLS, type Anchor, type DrawTool, type Drawing, type ToolId } from './drawings';
+import { DrawingLayer, type Geo } from './DrawingLayer';
+import { COLORS, loadDrawings, newId, POINTS_NEEDED, saveDrawings, TOOLS, type Anchor, type DrawTool, type Drawing, type ToolId, type XY } from './drawings';
 
 type ChartType = 'candles' | 'hollow' | 'heikin' | 'bars' | 'line' | 'area';
 type IndicatorId = 'volume' | 'sma20' | 'sma50' | 'ema20' | 'bb' | 'vwap' | 'rsi' | 'macd';
@@ -55,6 +54,9 @@ const INDICATORS: { id: IndicatorId; label: string }[] = [
 
 const UP = '#22c55e';
 const DOWN = '#ef4444';
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const SCROLL_ON = { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: true };
+const SCROLL_DRAWING = { mouseWheel: true, pressedMouseMove: false, horzTouchDrag: false, vertTouchDrag: false };
 
 function loadPref<T>(k: string, def: T): T {
   try {
@@ -79,9 +81,9 @@ interface Props {
   request: <T>(msg: { type: 'getBars'; symbol: string; since?: number }) => Promise<Response<T>>;
 }
 
-interface XY {
-  x: number;
-  y: number;
+interface Doc {
+  symbol: string;
+  list: Drawing[];
 }
 
 export function TradingChart({ instrument, quote, session, request }: Props) {
@@ -90,39 +92,37 @@ export function TradingChart({ instrument, quote, session, request }: Props) {
   const chartRef = useRef<IChartApi | null>(null);
   const mainRef = useRef<ISeriesApi<SeriesType> | null>(null);
   const extraRef = useRef<ISeriesApi<SeriesType>[]>([]);
+  const layer = useMemo(() => new DrawingLayer(), []);
 
   const [tf, setTf] = useState<Timeframe>(() => loadPref('tf', '5m'));
   const [chartType, setChartType] = useState<ChartType>(() => loadPref('type', 'candles'));
   const [indicators, setIndicators] = useState<IndicatorId[]>(() => loadPref('ind', ['volume', 'sma20']));
   const [menu, setMenu] = useState<'none' | 'ind'>('none');
   const [tool, setTool] = useState<ToolId>('cursor');
-  const [color, setColor] = useState(COLORS[0]!);
-  const [width, setWidth] = useState(2);
-  const [magnet, setMagnet] = useState(false);
+  const [color, setColor] = useState<string>(() => loadPref('color', COLORS[0]!));
+  const [width, setWidth] = useState<number>(() => loadPref('width', 2));
+  const [magnet, setMagnet] = useState<boolean>(() => loadPref('magnet', false));
+  const [keepTool, setKeepTool] = useState(false);
   const [hidden, setHidden] = useState(false);
-  const [drawings, setDrawings] = useState<Drawing[]>(() => loadDrawings(instrument.symbol));
+  const [doc, setDoc] = useState<Doc>(() => ({ symbol: instrument.symbol, list: loadDrawings(instrument.symbol) }));
   const [undo, setUndo] = useState<Drawing[][]>([]);
   const [selected, setSelected] = useState<string | null>(null);
-  const [draft, setDraft] = useState<Drawing | null>(null);
+  const [drafting, setDrafting] = useState(false);
+  const [editor, setEditor] = useState<{ x: number; y: number; anchor: Anchor; id: string | null; text: string } | null>(null);
   const [legend, setLegend] = useState<ChartBar | null>(null);
   const [raw, setRaw] = useState<{ symbol: string; intraday: Bar[]; daily: Bar[] } | null>(null);
   const rawRef = useRef(raw);
   rawRef.current = raw;
-  const [, setFrame] = useState(0);
-  const bump = useCallback(() => setFrame((f) => (f + 1) % 1_000_000), []);
 
   const symbol = instrument.symbol;
   const unit = getPriceUnit();
   const d = useCallback((p: number) => toDisplay(p, instrument), [instrument, unit]);
+  const drawings = doc.symbol === symbol ? doc.list : [];
 
   // ── Data: full load per symbol, then incremental polling ────────────────
   useEffect(() => {
     let cancelled = false;
     setRaw(null);
-    setDrawings(loadDrawings(symbol));
-    setUndo([]);
-    setSelected(null);
-    setDraft(null);
     request<BarsResponse>({ type: 'getBars', symbol }).then((r) => {
       if (!cancelled && r.ok && r.data) setRaw({ symbol, intraday: r.data.intraday, daily: r.data.daily ?? [] });
     });
@@ -143,10 +143,22 @@ export function TradingChart({ instrument, quote, session, request }: Props) {
     };
   }, [symbol, request, session?.localDate]);
 
-  useEffect(() => saveDrawings(symbol, drawings), [symbol, drawings]);
+  // Drawings belong to a symbol: load on switch, save only the symbol they belong to.
+  useEffect(() => {
+    if (doc.symbol !== symbol) {
+      setDoc({ symbol, list: loadDrawings(symbol) });
+      setUndo([]);
+      setSelected(null);
+      cancelDraft();
+    }
+  }, [symbol]);
+  useEffect(() => saveDrawings(doc.symbol, doc.list), [doc]);
   useEffect(() => savePref('tf', tf), [tf]);
   useEffect(() => savePref('type', chartType), [chartType]);
   useEffect(() => savePref('ind', indicators), [indicators]);
+  useEffect(() => savePref('color', color), [color]);
+  useEffect(() => savePref('width', width), [width]);
+  useEffect(() => savePref('magnet', magnet), [magnet]);
 
   const candles = useMemo(() => {
     if (!raw || raw.symbol !== symbol) return [];
@@ -167,24 +179,25 @@ export function TradingChart({ instrument, quote, session, request }: Props) {
         panes: { separatorColor: '#232d42', separatorHoverColor: '#2f3b55', enableResize: true },
       },
       grid: { vertLines: { color: '#1a2235' }, horzLines: { color: '#1a2235' } },
-      crosshair: { mode: CrosshairMode.Normal },
+      crosshair: { mode: CrosshairMode.Normal, vertLine: { color: '#64748b', labelBackgroundColor: '#334155' }, horzLine: { color: '#64748b', labelBackgroundColor: '#334155' } },
       rightPriceScale: { borderColor: '#232d42' },
-      timeScale: { borderColor: '#232d42', timeVisible: true, secondsVisible: false, rightOffset: 6 },
+      timeScale: { borderColor: '#232d42', timeVisible: true, secondsVisible: false, rightOffset: 8 },
     });
     chartRef.current = chart;
-    chart.timeScale().subscribeVisibleLogicalRangeChange(bump);
-    chart.subscribeCrosshairMove((p) => handlers.current.crosshair(p));
-    chart.subscribeClick((p) => handlers.current.click(p));
-    const ro = new ResizeObserver(bump);
-    ro.observe(el);
+    chart.subscribeCrosshairMove((p) => {
+      const t = p.time === undefined ? null : Number(p.time);
+      setLegend(t === null ? null : (shownRef.current.find((b) => b.t === t) ?? null));
+    });
     return () => {
-      ro.disconnect();
       chart.remove();
       chartRef.current = null;
       mainRef.current = null;
       extraRef.current = [];
     };
-  }, [bump]);
+  }, []);
+
+  const shownRef = useRef(shown);
+  shownRef.current = shown;
 
   // ── Series setup (type / indicators / unit / symbol) ────────────────────
   const structureKey = `${symbol}|${tf}|${chartType}|${indicators.join(',')}|${unit}`;
@@ -195,7 +208,10 @@ export function TradingChart({ instrument, quote, session, request }: Props) {
     if (!chart) return;
     for (const s of extraRef.current) chart.removeSeries(s);
     extraRef.current = [];
-    if (mainRef.current) chart.removeSeries(mainRef.current);
+    if (mainRef.current) {
+      mainRef.current.detachPrimitive(layer);
+      chart.removeSeries(mainRef.current);
+    }
 
     const priceFormat = { type: 'price' as const, precision: displayDecimals(instrument), minMove: displayStep(instrument) };
     let main: ISeriesApi<SeriesType>;
@@ -213,6 +229,7 @@ export function TradingChart({ instrument, quote, session, request }: Props) {
         wickDownColor: DOWN,
         priceFormat,
       });
+    main.attachPrimitive(layer);
     mainRef.current = main;
     appliedRef.current = { key: '', len: 0, firstT: 0 };
 
@@ -265,14 +282,13 @@ export function TradingChart({ instrument, quote, session, request }: Props) {
       main.setData(shown.map(toMain));
       if (shown.length) {
         const n = shown.length;
-        chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - 150), to: n + 6 });
+        chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - 150), to: n + 8 });
       }
     } else {
       for (let i = Math.max(0, applied.len - 1); i < shown.length; i++) main.update(toMain(shown[i]!));
     }
     appliedRef.current = { key: structureKey, len: shown.length, firstT: shown[0]?.t ?? 0 };
 
-    // Indicators (recomputed on every update — cheap for a few thousand candles)
     const closes = candles.map((b) => b.c);
     const line = (s: ISeriesApi<SeriesType> | undefined, vals: Series, scale = true) =>
       s?.setData(candles.map((b, i) => (vals[i] == null ? { time: t(b) } : { time: t(b), value: scale ? d(vals[i]!) : vals[i]! })));
@@ -298,12 +314,12 @@ export function TradingChart({ instrument, quote, session, request }: Props) {
       line(next(), m.macd, false);
       line(next(), m.signal, false);
     }
-    bump();
   }, [shown, candles, structureKey]);
 
-  // ── Coordinates: chart time ↔ x via (fractional) logical indices ────────
+  // ── Coordinates: chart time ↔ logical index ↔ pixels ────────────────────
   const times = useMemo(() => shown.map((b) => b.t), [shown]);
   const barSec = TF_SECONDS[tf];
+  const dec = displayDecimals(instrument);
 
   const timeToLogical = useCallback(
     (time: number): number | null => {
@@ -335,158 +351,301 @@ export function TradingChart({ instrument, quote, session, request }: Props) {
     [times, barSec],
   );
 
-  const project = useCallback(
-    (a: Anchor): XY | null => {
-      const chart = chartRef.current;
-      const main = mainRef.current;
-      if (!chart || !main) return null;
-      const l = timeToLogical(a.time);
-      if (l === null) return null;
-      const x = chart.timeScale().logicalToCoordinate(l as Logical);
-      const y = main.priceToCoordinate(d(a.price));
-      return x === null || y === null ? null : { x, y };
+  const fmtTime = useCallback(
+    (t: number) => {
+      const x = new Date(t * 1000);
+      const day = `${x.getUTCDate()} ${MONTHS[x.getUTCMonth()]} '${String(x.getUTCFullYear()).slice(2)}`;
+      return isIntraday(tf) ? `${day}  ${String(x.getUTCHours()).padStart(2, '0')}:${String(x.getUTCMinutes()).padStart(2, '0')}` : day;
     },
-    [timeToLogical, d],
+    [tf],
   );
 
-  const unproject = useCallback(
-    (x: number, y: number, snap: boolean): Anchor | null => {
+  // Hand the current geometry to the drawing layer (re-rendered inside the chart frame).
+  useEffect(() => {
+    const geo: Geo = {
+      timeToX: (time) => {
+        const l = timeToLogical(time);
+        const c = chartRef.current;
+        return l === null || !c ? null : c.timeScale().logicalToCoordinate(l as Logical);
+      },
+      priceToY: (price) => mainRef.current?.priceToCoordinate(d(price)) ?? null,
+      fmtPrice: (p) => fmtPrice(d(p), dec),
+      fmtPriceDelta: (dp) => fmtPrice(d(dp), dec),
+      fmtTime,
+      barIndex: timeToLogical,
+    };
+    layer.setGeo(geo);
+  }, [layer, timeToLogical, d, dec, fmtTime, structureKey]);
+
+  // Push drawing state into the layer
+  useEffect(() => {
+    layer.set({ drawings, selected, hidden, interactive: tool === 'cursor' });
+  }, [layer, drawings, selected, hidden, tool]);
+
+  // ── Pixel → anchor (bar-snapped time, optional magnet to O/H/L/C) ───────
+  const toAnchor = useCallback(
+    (p: XY, opts: { snapBar: boolean; magnet: boolean }): Anchor | null => {
       const chart = chartRef.current;
       const main = mainRef.current;
       if (!chart || !main || !times.length) return null;
-      const l = chart.timeScale().coordinateToLogical(x);
-      const p = main.coordinateToPrice(y);
-      if (l === null || p === null) return null;
-      let price = Number(p) / (d(1) || 1);
+      const l = chart.timeScale().coordinateToLogical(p.x);
+      const pr = main.coordinateToPrice(p.y);
+      if (l === null || pr === null) return null;
       let logical = Number(l);
-      if (snap) {
-        const i = Math.min(times.length - 1, Math.max(0, Math.round(logical)));
-        const b = shown[i]!;
-        price = [b.o, b.h, b.l, b.c].reduce((best, v) => (Math.abs(v - price) < Math.abs(best - price) ? v : best), b.c);
-        logical = i;
+      let price = Number(pr) / (d(1) || 1);
+      if (opts.snapBar || opts.magnet) logical = Math.round(logical);
+      if (opts.magnet) {
+        const i = Math.min(times.length - 1, Math.max(0, logical));
+        if (logical === i) {
+          const b = shown[i]!;
+          let best = price;
+          let bestDist = Infinity;
+          for (const v of [b.o, b.h, b.l, b.c]) {
+            const y = main.priceToCoordinate(d(v));
+            if (y === null) continue;
+            const dist = Math.abs(y - p.y);
+            if (dist < bestDist) {
+              bestDist = dist;
+              best = v;
+            }
+          }
+          if (bestDist < 40) price = best;
+        }
       }
       return { time: logicalToTime(logical), price };
     },
     [times, shown, d, logicalToTime],
   );
 
-  // ── Drawing interaction ─────────────────────────────────────────────────
-  const commit = useCallback(
+  // ── Editing operations ──────────────────────────────────────────────────
+  const docRef = useRef(doc);
+  docRef.current = doc;
+  const commitList = useCallback(
+    (list: Drawing[], before: Drawing[] = docRef.current.list) => {
+      setUndo((u) => [...u.slice(-79), before]);
+      setDoc({ symbol: docRef.current.symbol, list });
+    },
+    [],
+  );
+  const undoLast = useCallback(() => {
+    setUndo((u) => {
+      if (!u.length) return u;
+      setDoc({ symbol: docRef.current.symbol, list: u[u.length - 1]! });
+      return u.slice(0, -1);
+    });
+  }, []);
+
+  // Interaction state kept in refs so mouse moves never re-render React
+  const live = useRef<{
+    draft: Drawing | null;
+    downAt: XY | null;
+    brush: Drawing | null;
+    drag: { id: string; handle: number | null; start: Anchor; startL: number; orig: Anchor[]; before: Drawing[]; moved: boolean; list?: Drawing[] } | null;
+  }>({ draft: null, downAt: null, brush: null, drag: null });
+
+  function cancelDraft() {
+    live.current.draft = null;
+    live.current.brush = null;
+    live.current.downAt = null;
+    layer.set({ draft: null, snap: null });
+    setDrafting(false);
+  }
+
+  const opts = useRef({ tool, color, width, magnet, keepTool });
+  opts.current = { tool, color, width, magnet, keepTool };
+
+  const finishDrawing = useCallback(
     (dr: Drawing) => {
-      setUndo((u) => [...u.slice(-49), drawings]);
-      setDrawings((ds) => [...ds, dr]);
-      setDraft(null);
-      setTool('cursor');
+      commitList([...docRef.current.list, dr]);
       setSelected(dr.id);
+      live.current.draft = null;
+      live.current.downAt = null;
+      layer.set({ draft: null });
+      setDrafting(false);
+      if (!opts.current.keepTool) setTool('cursor');
     },
-    [drawings],
+    [commitList, layer],
   );
 
-  const mutate = useCallback(
-    (fn: (ds: Drawing[]) => Drawing[]) => {
-      setUndo((u) => [...u.slice(-49), drawings]);
-      setDrawings(fn);
-    },
-    [drawings],
-  );
+  // Chart panning is disabled while a drawing tool is active (wheel zoom still works)
+  useEffect(() => {
+    chartRef.current?.applyOptions({ handleScroll: tool === 'cursor' ? SCROLL_ON : SCROLL_DRAWING });
+    if (tool === 'cursor') layer.set({ snap: null });
+    cancelDraft();
+  }, [tool]);
 
-  const handlers = useRef({
-    click: (_p: MouseEventParams<Time>) => {},
-    crosshair: (_p: MouseEventParams<Time>) => {},
-  });
-  handlers.current.crosshair = (p) => {
-    const main = mainRef.current;
-    const data = main && p.seriesData.get(main);
-    if (p.time !== undefined && data) {
-      const bar = shown.find((b) => b.t === Number(p.time));
-      setLegend(bar ?? null);
-    } else setLegend(null);
-    if (draft && p.point && POINTS_NEEDED[draft.tool] === 2) {
-      const a = unproject(p.point.x, p.point.y, magnet);
-      if (a) setDraft({ ...draft, points: [draft.points[0]!, a] });
-    }
-  };
-  handlers.current.click = (p) => {
-    if (tool === 'cursor' || tool === 'brush' || !p.point) {
-      if (tool === 'cursor') setSelected(null);
-      return;
-    }
-    const a = unproject(p.point.x, p.point.y, magnet);
-    if (!a) return;
-    const need = POINTS_NEEDED[tool];
-    if (need === 1) {
+  useEffect(() => {
+    const el = boxRef.current;
+    if (!el) return undefined;
+    const local = (e: PointerEvent | MouseEvent): XY => {
+      const r = el.getBoundingClientRect();
+      return { x: e.clientX - r.left, y: e.clientY - r.top };
+    };
+    const inPlot = (p: XY) => {
+      const c = chartRef.current;
+      if (!c) return false;
+      return p.x >= 0 && p.y >= 0 && p.x <= c.timeScale().width() && p.y <= (c.panes()[0]?.getHeight() ?? 0);
+    };
+    const L = live.current;
+
+    const pointFor = (p: XY, e: PointerEvent | MouseEvent, first?: Anchor): Anchor | null => {
+      const a = toAnchor(p, { snapBar: true, magnet: opts.current.magnet || e.ctrlKey });
+      if (a && first && e.shiftKey) a.price = first.price; // Shift: horizontal
+      return a;
+    };
+
+    const onDown = (e: PointerEvent) => {
+      if (e.button !== 0) return;
+      const p = local(e);
+      if (!inPlot(p)) return;
+      const o = opts.current;
+      if (o.tool === 'cursor') {
+        const hit = layer.hit(p);
+        if (!hit) {
+          setSelected(null);
+          return;
+        }
+        const dr = docRef.current.list.find((x) => x.id === hit.id);
+        const start = toAnchor(p, { snapBar: false, magnet: false });
+        if (!dr || !start) return;
+        setSelected(hit.id);
+        chartRef.current?.applyOptions({ handleScroll: SCROLL_DRAWING });
+        L.drag = { id: hit.id, handle: hit.handle, start, startL: timeToLogical(start.time) ?? 0, orig: dr.points.map((x) => ({ ...x })), before: docRef.current.list, moved: false };
+        e.preventDefault();
+        return;
+      }
+      e.preventDefault();
+      const tool = o.tool as DrawTool;
+      if (tool === 'brush') {
+        const a = toAnchor(p, { snapBar: false, magnet: false });
+        if (!a) return;
+        L.brush = { id: newId(), tool: 'brush', points: [a], color: o.color, width: o.width };
+        layer.set({ draft: L.brush });
+        return;
+      }
       if (tool === 'text') {
-        const text = window.prompt('Text note:');
-        if (!text) return;
-        commit({ id: newId(), tool, points: [a], color, width, text });
-      } else commit({ id: newId(), tool, points: [a], color, width });
-      return;
-    }
-    if (!draft) setDraft({ id: newId(), tool, points: [a, a], color, width });
-    else commit({ ...draft, points: [draft.points[0]!, a] });
-  };
+        const a = toAnchor(p, { snapBar: false, magnet: false });
+        if (a) setEditor({ x: p.x, y: p.y, anchor: a, id: null, text: '' });
+        return;
+      }
+      const a = pointFor(p, e, L.draft?.points[0]);
+      if (!a) return;
+      if (POINTS_NEEDED[tool] === 1) {
+        finishDrawing({ id: newId(), tool, points: [a], color: o.color, width: o.width });
+        return;
+      }
+      if (!L.draft) {
+        L.draft = { id: newId(), tool, points: [a, { ...a }], color: o.color, width: o.width };
+        L.downAt = p;
+        layer.set({ draft: L.draft });
+        setDrafting(true);
+      } else {
+        finishDrawing({ ...L.draft, points: [L.draft.points[0]!, a] });
+      }
+    };
 
-  // Brush: free drawing with the pointer held down
-  const onOverlayDown = (e: ReactPointerEvent<SVGSVGElement>) => {
-    if (tool !== 'brush') return;
-    const r = e.currentTarget.getBoundingClientRect();
-    const a = unproject(e.clientX - r.left, e.clientY - r.top, false);
-    if (!a) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    setDraft({ id: newId(), tool: 'brush', points: [a], color, width });
-  };
+    const onMove = (e: PointerEvent) => {
+      const p = local(e);
+      const o = opts.current;
+      if (L.drag) {
+        const g = L.drag;
+        const now = g.handle !== null ? pointFor(p, e) : toAnchor(p, { snapBar: false, magnet: false });
+        if (!now) return;
+        g.moved = true;
+        const dL = Math.round((timeToLogical(now.time) ?? 0) - g.startL);
+        const dP = now.price - g.start.price;
+        const list = g.before.map((dr) => {
+          if (dr.id !== g.id) return dr;
+          if (g.handle !== null) return { ...dr, points: dr.points.map((x, i) => (i === g.handle ? now : x)) };
+          return {
+            ...dr,
+            points: g.orig.map((x) => ({ time: logicalToTime((timeToLogical(x.time) ?? 0) + dL), price: x.price + dP })),
+          };
+        });
+        g.list = list;
+        layer.set({ drawings: list });
+        return;
+      }
+      if (L.brush) {
+        const a = toAnchor(p, { snapBar: false, magnet: false });
+        if (!a) return;
+        L.brush = { ...L.brush, points: [...L.brush.points, a] };
+        layer.set({ draft: L.brush });
+        return;
+      }
+      if (o.tool === 'cursor') {
+        if (e.buttons === 0 && inPlot(p)) {
+          const h = layer.hit(p)?.id ?? null;
+          if (h !== layer.state.hovered) layer.set({ hovered: h });
+        }
+        return;
+      }
+      if (!inPlot(p)) {
+        layer.set({ snap: null });
+        return;
+      }
+      const a = pointFor(p, e, L.draft?.points[0]);
+      if (!a) return;
+      const sx = layer.state;
+      const snapXY = { x: chartRef.current?.timeScale().logicalToCoordinate((timeToLogical(a.time) ?? 0) as Logical) ?? p.x, y: mainRef.current?.priceToCoordinate(d(a.price)) ?? p.y };
+      if (L.draft) {
+        L.draft = { ...L.draft, points: [L.draft.points[0]!, a] };
+        layer.set({ draft: L.draft, snap: snapXY });
+      } else if (o.tool !== 'brush' && o.tool !== 'text') {
+        if (!sx.snap || sx.snap.x !== snapXY.x || sx.snap.y !== snapXY.y) layer.set({ snap: snapXY });
+      }
+    };
 
-  // Dragging a selected drawing (whole shape or one handle)
-  const drag = useRef<{ id: string; handle: number | null; start: Anchor; orig: Anchor[] } | null>(null);
-  const onShapeDown = (e: ReactPointerEvent, id: string, handle: number | null) => {
-    if (tool !== 'cursor') return;
-    e.stopPropagation();
-    const svg = (e.currentTarget as Element).closest('svg')!;
-    const r = svg.getBoundingClientRect();
-    const start = unproject(e.clientX - r.left, e.clientY - r.top, false);
-    const dr = drawings.find((x) => x.id === id);
-    if (!start || !dr) return;
-    setSelected(id);
-    setUndo((u) => [...u.slice(-49), drawings]);
-    drag.current = { id, handle, start, orig: dr.points.map((p) => ({ ...p })) };
-    svg.setPointerCapture(e.pointerId);
-  };
+    const onUp = (e: PointerEvent) => {
+      const p = local(e);
+      if (L.drag) {
+        const g = L.drag;
+        L.drag = null;
+        if (opts.current.tool === 'cursor') chartRef.current?.applyOptions({ handleScroll: SCROLL_ON });
+        if (g.moved && g.list) commitList(g.list, g.before);
+        return;
+      }
+      if (L.brush) {
+        const b = L.brush;
+        L.brush = null;
+        layer.set({ draft: null });
+        if (b.points.length > 2) finishDrawing(b);
+        return;
+      }
+      // Press-drag-release also draws a 2-point shape (click-click works too)
+      if (L.draft && L.downAt && Math.hypot(p.x - L.downAt.x, p.y - L.downAt.y) > 6) {
+        const a = pointFor(p, e, L.draft.points[0]);
+        if (a) finishDrawing({ ...L.draft, points: [L.draft.points[0]!, a] });
+      }
+      L.downAt = null;
+    };
 
-  const onOverlayMove = (e: ReactPointerEvent<SVGSVGElement>) => {
-    const r = e.currentTarget.getBoundingClientRect();
-    const x = e.clientX - r.left;
-    const y = e.clientY - r.top;
-    if (draft?.tool === 'brush') {
-      const a = unproject(x, y, false);
-      if (a) setDraft({ ...draft, points: [...draft.points, a] });
-      return;
-    }
-    const g = drag.current;
-    if (!g) return;
-    const now = unproject(x, y, magnet && g.handle !== null);
-    if (!now) return;
-    const l0 = timeToLogical(g.start.time) ?? 0;
-    const l1 = timeToLogical(now.time) ?? 0;
-    const dPrice = now.price - g.start.price;
-    setDrawings((ds) =>
-      ds.map((dr) => {
-        if (dr.id !== g.id) return dr;
-        if (g.handle !== null) return { ...dr, points: dr.points.map((p, i) => (i === g.handle ? now : p)) };
-        return {
-          ...dr,
-          points: g.orig.map((p) => ({ time: logicalToTime((timeToLogical(p.time) ?? 0) + (l1 - l0)), price: p.price + dPrice })),
-        };
-      }),
-    );
-  };
+    const onDbl = (e: MouseEvent) => {
+      if (opts.current.tool !== 'cursor') return;
+      const p = local(e);
+      const hit = layer.hit(p);
+      const dr = hit && docRef.current.list.find((x) => x.id === hit.id);
+      if (dr?.tool === 'text') setEditor({ x: p.x, y: p.y, anchor: dr.points[0]!, id: dr.id, text: dr.text ?? '' });
+    };
 
-  const onOverlayUp = () => {
-    if (draft?.tool === 'brush') {
-      if (draft.points.length > 1) commit(draft);
-      else setDraft(null);
-    }
-    drag.current = null;
-  };
+    const onLeave = () => {
+      if (layer.state.hovered) layer.set({ hovered: null });
+      if (layer.state.snap && !L.draft) layer.set({ snap: null });
+    };
+
+    el.addEventListener('pointerdown', onDown, true);
+    el.addEventListener('dblclick', onDbl);
+    el.addEventListener('pointerleave', onLeave);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    return () => {
+      el.removeEventListener('pointerdown', onDown, true);
+      el.removeEventListener('dblclick', onDbl);
+      el.removeEventListener('pointerleave', onLeave);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+  }, [layer, toAnchor, timeToLogical, logicalToTime, d, commitList, finishDrawing]);
 
   // Keyboard: Delete, Escape, Ctrl+Z
   useEffect(() => {
@@ -494,38 +653,38 @@ export function TradingChart({ instrument, quote, session, request }: Props) {
       const target = e.target as HTMLElement;
       if (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA') return;
       if ((e.key === 'Delete' || e.key === 'Backspace') && selected) {
-        mutate((ds) => ds.filter((x) => x.id !== selected));
+        commitList(docRef.current.list.filter((x) => x.id !== selected));
         setSelected(null);
       } else if (e.key === 'Escape') {
-        setDraft(null);
+        cancelDraft();
         setSelected(null);
         setTool('cursor');
-      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z' && undo.length) {
-        setDrawings(undo[undo.length - 1]!);
-        setUndo((u) => u.slice(0, -1));
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        undoLast();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [selected, undo, mutate]);
+  }, [selected, commitList, undoLast]);
+
+  const commitText = (text: string) => {
+    const ed = editor;
+    setEditor(null);
+    if (!ed) return;
+    const t = text.trim();
+    if (ed.id) {
+      commitList(t ? docRef.current.list.map((x) => (x.id === ed.id ? { ...x, text: t } : x)) : docRef.current.list.filter((x) => x.id !== ed.id));
+    } else if (t) {
+      finishDrawing({ id: newId(), tool: 'text', points: [ed.anchor], color, width, text: t });
+    }
+  };
 
   // ── Toolbar actions ─────────────────────────────────────────────────────
-  const screenshot = async () => {
+  const screenshot = () => {
     const chart = chartRef.current;
-    const svg = wrapRef.current?.querySelector('svg.draw-layer') as SVGSVGElement | null;
     if (!chart) return;
-    const canvas = chart.takeScreenshot();
-    if (svg) {
-      const img = new Image();
-      const url = URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(svg)], { type: 'image/svg+xml' }));
-      await new Promise<void>((res) => {
-        img.onload = () => res();
-        img.onerror = () => res();
-        img.src = url;
-      });
-      canvas.getContext('2d')?.drawImage(img, 0, 0, canvas.width, canvas.height);
-      URL.revokeObjectURL(url);
-    }
+    const canvas = chart.takeScreenshot(); // drawings are part of the chart canvas
     const a = document.createElement('a');
     a.download = `${symbol}-${tf}.png`;
     a.href = canvas.toDataURL('image/png');
@@ -540,157 +699,24 @@ export function TradingChart({ instrument, quote, session, request }: Props) {
   };
 
   const toggleIndicator = (id: IndicatorId) => setIndicators((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]));
-
-  // ── Overlay rendering ───────────────────────────────────────────────────
-  const chart = chartRef.current;
-  const plotW = chart ? chart.timeScale().width() : 0;
-  const plotH = chart ? (chart.panes()[0]?.getHeight() ?? 0) : 0;
-  const dec = displayDecimals(instrument);
-  const fmt = (p: number) => fmtPrice(d(p), dec);
-
-  const renderDrawing = (dr: Drawing, isDraft = false) => {
-    const pts = dr.points.map(project);
-    if (pts.some((p) => p === null)) return null;
-    const P = pts as XY[];
-    const sel = !isDraft && selected === dr.id;
-    const stroke = { stroke: dr.color, strokeWidth: dr.width, fill: 'none' };
-    const hit = (props: Record<string, unknown>, el: 'line' | 'rect' | 'polyline' = 'line') => {
-      const common = { stroke: 'transparent', strokeWidth: 12, fill: el === 'rect' ? 'transparent' : 'none', style: { pointerEvents: tool === 'cursor' ? ('all' as const) : ('none' as const), cursor: 'move' }, onPointerDown: (e: ReactPointerEvent) => onShapeDown(e, dr.id, null) };
-      if (el === 'rect') return <rect {...(props as object)} {...common} />;
-      if (el === 'polyline') return <polyline {...(props as object)} {...common} />;
-      return <line {...(props as object)} {...common} />;
-    };
-    let body: JSX.Element | null = null;
-    const [a, b] = P;
-    switch (dr.tool) {
-      case 'trend':
-        body = (
-          <>
-            <line x1={a!.x} y1={a!.y} x2={b!.x} y2={b!.y} {...stroke} />
-            {hit({ x1: a!.x, y1: a!.y, x2: b!.x, y2: b!.y })}
-          </>
-        );
-        break;
-      case 'ray':
-      case 'extended': {
-        const e = extendLine(a!, b!, plotW, plotH, dr.tool === 'extended');
-        body = (
-          <>
-            <line x1={e.a.x} y1={e.a.y} x2={e.b.x} y2={e.b.y} {...stroke} />
-            {hit({ x1: e.a.x, y1: e.a.y, x2: e.b.x, y2: e.b.y })}
-          </>
-        );
-        break;
-      }
-      case 'hline':
-        body = (
-          <>
-            <line x1={0} y1={a!.y} x2={plotW} y2={a!.y} {...stroke} />
-            <text x={plotW - 6} y={a!.y - 4} textAnchor="end" className="draw-label" fill={dr.color}>{fmt(dr.points[0]!.price)}</text>
-            {hit({ x1: 0, y1: a!.y, x2: plotW, y2: a!.y })}
-          </>
-        );
-        break;
-      case 'vline':
-        body = (
-          <>
-            <line x1={a!.x} y1={0} x2={a!.x} y2={plotH} {...stroke} />
-            {hit({ x1: a!.x, y1: 0, x2: a!.x, y2: plotH })}
-          </>
-        );
-        break;
-      case 'rect':
-      case 'measure': {
-        const x = Math.min(a!.x, b!.x);
-        const y = Math.min(a!.y, b!.y);
-        const w = Math.abs(b!.x - a!.x);
-        const h = Math.abs(b!.y - a!.y);
-        const p0 = dr.points[0]!.price;
-        const p1 = dr.points[1]!.price;
-        const up = p1 >= p0;
-        const fill = dr.tool === 'measure' ? (up ? 'rgba(34,197,94,0.15)' : 'rgba(239,68,68,0.15)') : `${dr.color}22`;
-        const bars = Math.round(Math.abs((timeToLogical(dr.points[1]!.time) ?? 0) - (timeToLogical(dr.points[0]!.time) ?? 0)));
-        body = (
-          <>
-            <rect x={x} y={y} width={w} height={h} stroke={dr.tool === 'measure' ? (up ? UP : DOWN) : dr.color} strokeWidth={dr.width} fill={fill} />
-            {dr.tool === 'measure' && (
-              <text x={x + w / 2} y={up ? y - 6 : y + h + 14} textAnchor="middle" className="draw-label" fill={up ? UP : DOWN}>
-                {`${p1 >= p0 ? '+' : ''}${fmtPrice(d(p1) - d(p0), dec)} (${fmtPct((p1 / p0 - 1) * 100)}) · ${bars} bars`}
-              </text>
-            )}
-            {hit({ x, y, width: w, height: h }, 'rect')}
-          </>
-        );
-        break;
-      }
-      case 'fib': {
-        const p0 = dr.points[0]!.price;
-        const p1 = dr.points[1]!.price;
-        const x0 = Math.min(a!.x, b!.x);
-        const x1 = Math.max(a!.x, b!.x);
-        body = (
-          <>
-            {FIB_LEVELS.map((lv) => {
-              const price = p1 + (p0 - p1) * lv;
-              const y = project({ time: dr.points[0]!.time, price })?.y ?? 0;
-              return (
-                <g key={lv}>
-                  <line x1={x0} y1={y} x2={x1} y2={y} stroke={dr.color} strokeWidth={1} opacity={lv === 0 || lv === 1 ? 1 : 0.7} />
-                  <text x={x0 + 4} y={y - 3} className="draw-label" fill={dr.color}>{`${lv} (${fmt(price)})`}</text>
-                </g>
-              );
-            })}
-            <line x1={a!.x} y1={a!.y} x2={b!.x} y2={b!.y} stroke={dr.color} strokeWidth={1} strokeDasharray="4 4" />
-            {hit({ x: x0, y: Math.min(a!.y, b!.y), width: x1 - x0, height: Math.abs(b!.y - a!.y) }, 'rect')}
-          </>
-        );
-        break;
-      }
-      case 'text':
-        body = (
-          <>
-            <text x={a!.x} y={a!.y} className="draw-text" fill={dr.color}>{dr.text}</text>
-            {hit({ x: a!.x - 4, y: a!.y - 16, width: Math.max(30, (dr.text?.length ?? 1) * 8), height: 22 }, 'rect')}
-          </>
-        );
-        break;
-      case 'brush': {
-        const pointsAttr = P.map((p) => `${p.x},${p.y}`).join(' ');
-        body = (
-          <>
-            <polyline points={pointsAttr} {...stroke} strokeLinejoin="round" strokeLinecap="round" />
-            {hit({ points: pointsAttr }, 'polyline')}
-          </>
-        );
-        break;
-      }
-    }
-    return (
-      <g key={dr.id} opacity={isDraft ? 0.7 : 1}>
-        {body}
-        {sel &&
-          dr.tool !== 'brush' &&
-          P.map((p, i) => (
-            <circle
-              key={i}
-              cx={p.x}
-              cy={p.y}
-              r={5}
-              className="draw-handle"
-              style={{ pointerEvents: 'all', cursor: 'grab' }}
-              onPointerDown={(e) => onShapeDown(e, dr.id, i)}
-            />
-          ))}
-      </g>
-    );
+  const recolor = (c: string) => {
+    setColor(c);
+    if (selected) commitList(docRef.current.list.map((x) => (x.id === selected ? { ...x, color: c } : x)));
+  };
+  const rewidth = (w: number) => {
+    setWidth(w);
+    if (selected) commitList(docRef.current.list.map((x) => (x.id === selected ? { ...x, width: w } : x)));
   };
 
+  const fmt = (p: number) => fmtPrice(d(p), dec);
   const lg = legend ?? shown[shown.length - 1] ?? null;
   const prevOf = (b: ChartBar) => {
     const i = shown.indexOf(b);
     return i > 0 ? shown[i - 1]!.c : b.o;
   };
   const drawing = tool !== 'cursor';
+  const selDrawing = drawings.find((x) => x.id === selected) ?? null;
+  let group = 0;
 
   return (
     <div className="pro-chart" ref={wrapRef}>
@@ -720,80 +746,48 @@ export function TradingChart({ instrument, quote, session, request }: Props) {
         <span className="spacer" />
         <div className="swatches" title="Drawing colour (also recolours the selected drawing)">
           {COLORS.map((c) => (
-            <button
-              key={c}
-              className={`swatch ${color === c ? 'active' : ''}`}
-              style={{ background: c }}
-              onClick={() => {
-                setColor(c);
-                if (selected) mutate((ds) => ds.map((x) => (x.id === selected ? { ...x, color: c } : x)));
-              }}
-            />
+            <button key={c} className={`swatch ${color === c ? 'active' : ''}`} style={{ background: c }} onClick={() => recolor(c)} />
           ))}
         </div>
-        <select
-          value={width}
-          title="Line width (also applies to the selected drawing)"
-          onChange={(e) => {
-            const w = Number(e.target.value);
-            setWidth(w);
-            if (selected) mutate((ds) => ds.map((x) => (x.id === selected ? { ...x, width: w } : x)));
-          }}
-        >
+        <select value={width} title="Line width (also applies to the selected drawing)" onChange={(e) => rewidth(Number(e.target.value))}>
           {[1, 2, 3, 4].map((w) => (
             <option key={w} value={w}>{w}px</option>
           ))}
         </select>
-        <button className="btn-ghost small" onClick={() => void screenshot()} title="Save chart as PNG">📷</button>
+        <button className="btn-ghost small" onClick={screenshot} title="Save chart as PNG">PNG</button>
         <button className="btn-ghost small" onClick={fullscreen} title="Full screen">⛶</button>
       </div>
 
       <div className="chart-body">
         <div className="draw-toolbar">
-          {TOOLS.map((t) => (
-            <button
-              key={t.id}
-              className={`tool-btn ${tool === t.id ? 'active' : ''}`}
-              title={t.label}
-              onClick={() => {
-                setTool(t.id);
-                setDraft(null);
-              }}
-            >
-              {t.icon}
-            </button>
-          ))}
+          {TOOLS.map((t) => {
+            const sep = t.group !== group;
+            group = t.group;
+            return (
+              <div key={t.id} className="tool-cell">
+                {sep && <div className="tool-sep" />}
+                <button
+                  className={`tool-btn ${tool === t.id ? 'active' : ''}`}
+                  title={t.label}
+                  onClick={() => {
+                    setTool(t.id === tool && t.id !== 'cursor' ? 'cursor' : t.id);
+                    setSelected(null);
+                  }}
+                >
+                  {t.icon}
+                </button>
+              </div>
+            );
+          })}
           <div className="tool-sep" />
-          <button className={`tool-btn ${magnet ? 'active' : ''}`} title="Magnet: snap to open/high/low/close" onClick={() => setMagnet(!magnet)}>🧲</button>
+          <button className={`tool-btn ${magnet ? 'active' : ''}`} title="Magnet: snap points to open / high / low / close (hold Ctrl for a one-off snap)" onClick={() => setMagnet(!magnet)}>🧲</button>
+          <button className={`tool-btn ${keepTool ? 'active' : ''}`} title="Keep drawing mode (draw several shapes in a row)" onClick={() => setKeepTool(!keepTool)}>🔒</button>
           <button className={`tool-btn ${hidden ? 'active' : ''}`} title={hidden ? 'Show drawings' : 'Hide drawings'} onClick={() => setHidden(!hidden)}>{hidden ? '🙈' : '👁'}</button>
-          <button
-            className="tool-btn"
-            title="Undo (Ctrl+Z)"
-            disabled={!undo.length}
-            onClick={() => {
-              setDrawings(undo[undo.length - 1]!);
-              setUndo((u) => u.slice(0, -1));
-            }}
-          >
-            ↶
-          </button>
-          <button
-            className="tool-btn"
-            title="Delete selected (Del)"
-            disabled={!selected}
-            onClick={() => {
-              mutate((ds) => ds.filter((x) => x.id !== selected));
-              setSelected(null);
-            }}
-          >
-            ⌫
-          </button>
-          <button className="tool-btn" title="Remove all drawings on this symbol" disabled={!drawings.length} onClick={() => window.confirm('Remove all drawings on this chart?') && mutate(() => [])}>
-            🗑
-          </button>
+          <button className="tool-btn" title="Undo (Ctrl+Z)" disabled={!undo.length} onClick={undoLast}>↶</button>
+          <button className="tool-btn" title="Remove all drawings on this symbol" disabled={!drawings.length} onClick={() => window.confirm('Remove all drawings on this chart?') && commitList([])}>🗑</button>
         </div>
 
-        <div className="chart-area">
+        <div className={`chart-area ${drawing ? 'drawing' : ''}`}>
           <div className="chart-box" ref={boxRef} />
           {lg && (
             <div className="chart-legend mono small">
@@ -803,23 +797,70 @@ export function TradingChart({ instrument, quote, session, request }: Props) {
               <span className="muted">Vol</span> {fmtCompact(lg.v)}
             </div>
           )}
+          {selDrawing && !drawing && (
+            <div className="float-bar">
+              {COLORS.map((c) => (
+                <button key={c} className={`swatch ${selDrawing.color === c ? 'active' : ''}`} style={{ background: c }} title="Colour" onClick={() => recolor(c)} />
+              ))}
+              <select value={selDrawing.width} title="Line width" onChange={(e) => rewidth(Number(e.target.value))}>
+                {[1, 2, 3, 4].map((w) => (
+                  <option key={w} value={w}>{w}px</option>
+                ))}
+              </select>
+              <button
+                className="tool-btn"
+                title="Duplicate"
+                onClick={() => {
+                  const copy = { ...selDrawing, id: newId(), points: selDrawing.points.map((x) => ({ time: x.time + barSec * 5, price: x.price })) };
+                  commitList([...docRef.current.list, copy]);
+                  setSelected(copy.id);
+                }}
+              >
+                ⧉
+              </button>
+              <button
+                className="tool-btn"
+                title="Delete (Del)"
+                onClick={() => {
+                  commitList(docRef.current.list.filter((x) => x.id !== selDrawing.id));
+                  setSelected(null);
+                }}
+              >
+                🗑
+              </button>
+            </div>
+          )}
+          {editor && (
+            <input
+              className="text-editor"
+              style={{ left: editor.x, top: editor.y - 14, color }}
+              autoFocus
+              defaultValue={editor.text}
+              placeholder="Type a note, Enter to place"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') commitText(e.currentTarget.value);
+                else if (e.key === 'Escape') setEditor(null);
+              }}
+              onBlur={(e) => commitText(e.currentTarget.value)}
+            />
+          )}
           {!raw && <div className="chart-loading muted">Loading candles…</div>}
-          <svg
-            className={`draw-layer ${drawing ? 'drawing' : ''}`}
-            width={plotW}
-            height={plotH}
-            style={{ pointerEvents: tool === 'brush' ? 'all' : 'none' }}
-            onPointerDown={onOverlayDown}
-            onPointerMove={onOverlayMove}
-            onPointerUp={onOverlayUp}
-          >
-            {!hidden && drawings.map((dr) => renderDrawing(dr))}
-            {draft && renderDrawing(draft, true)}
-          </svg>
         </div>
       </div>
       <div className="chart-foot muted tiny">
-        {drawing ? `${TOOLS.find((t) => t.id === tool)?.label}: ${tool === 'brush' ? 'hold the mouse button and draw' : POINTS_NEEDED[tool as DrawTool] === 2 ? (draft ? 'click the second point' : 'click the first point') : 'click on the chart'} · Esc to cancel` : 'Scroll to zoom · drag to pan · pick a tool on the left to draw · click a drawing to select it, drag to move'}
+        {drawing
+          ? `${TOOLS.find((t) => t.id === tool)?.label}: ${
+              tool === 'brush'
+                ? 'hold the mouse button and draw'
+                : tool === 'text'
+                  ? 'click where the note should go'
+                  : POINTS_NEEDED[tool as DrawTool] === 2
+                    ? drafting
+                      ? 'click the second point'
+                      : 'click and drag, or click two points'
+                    : 'click on the chart'
+            } · points snap to candles${magnet ? ' and O/H/L/C (magnet)' : ''} · Shift = horizontal · Esc to cancel`
+          : 'Wheel = zoom · drag = pan · click a drawing to select, drag to move, drag a point to reshape · double-click a note to edit · Del / Ctrl+Z'}
         {' · '}History before the simulator start is synthetic.
       </div>
     </div>

@@ -87,6 +87,8 @@ export function parseClientMessage(raw: string): ClientMessage {
       const since = optNum(x.since, 'since');
       return { type: 'getBars', requestId, symbol, ...(since !== undefined ? { since } : {}) };
     }
+    case 'getPerformance':
+      return { type: 'getPerformance', requestId };
     default:
       throw new ProtocolError(`Unknown message type "${x.type}"`);
   }
@@ -146,6 +148,8 @@ export function handleRawMessage(deps: SessionDeps, raw: string): ServerMessage 
         if (!bars) throw new ProtocolError(`Unknown symbol ${msg.symbol}`);
         return { type: 'response', requestId, ok: true, data: bars };
       }
+      case 'getPerformance':
+        return { type: 'response', requestId, ok: true, data: deps.feed.getPerformance() };
       default:
         throw new ProtocolError('Unsupported message');
     }

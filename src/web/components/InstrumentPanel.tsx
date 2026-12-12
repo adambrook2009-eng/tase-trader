@@ -1,4 +1,5 @@
-import type { Instrument, Quote, SessionState } from '../../shared/types';
+import type { Instrument, PerformanceRefs, Quote, SessionState } from '../../shared/types';
+import { changeFor, PctBadge, PERIODS } from './Watchlist';
 import { END_OF_DAY_HALT } from '../../shared/types';
 import { displayStep, fmtCompact, fmtCountdown, fmtIls, fmtPct, fmtPrice, fmtQty, PHASE_LABEL, pxFormatter, signClass, unitLabel } from '../lib/format';
 import type { Response } from '../lib/useTaseStream';
@@ -9,13 +10,14 @@ const GROUP_LABEL = { A: 'opening group A', B: 'opening group B', BOND: 'bonds (
 interface Props {
   instrument: Instrument | undefined;
   quote: Quote | undefined;
+  perf: PerformanceRefs;
   session: SessionState | null;
   simulator: boolean;
   onShock: (pct: number) => void;
   request: <T>(msg: { type: 'getBars'; symbol: string; since?: number }) => Promise<Response<T>>;
 }
 
-export function InstrumentPanel({ instrument, quote, session, simulator, onShock, request }: Props) {
+export function InstrumentPanel({ instrument, quote, perf, session, simulator, onShock, request }: Props) {
   if (!instrument || !quote) return <section className="panel center-panel muted">Select an instrument</section>;
   const px = pxFormatter(instrument);
   const maxQty = Math.max(1, ...quote.depth.bids.map((l) => l.qty), ...quote.depth.asks.map((l) => l.qty));
@@ -39,6 +41,16 @@ export function InstrumentPanel({ instrument, quote, session, simulator, onShock
           </div>
           <div className="small">
             <span className="tag">{PHASE_LABEL[quote.phase]}</span>
+          </div>
+          <div className="perf-strip">
+            {PERIODS.map((p) => {
+              const ch = changeFor(quote, perf, instrument.symbol, p.id);
+              return (
+                <span key={p.id} className="perf-item" title={p.title}>
+                  <span className="muted tiny">{p.label}</span> <PctBadge pct={ch.pct} theoretical={ch.theoretical} />
+                </span>
+              );
+            })}
           </div>
         </div>
         <div className="inst-price">
