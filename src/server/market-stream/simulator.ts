@@ -540,7 +540,8 @@ export class MarketSimulator {
         }
         const expected = (st.spec.advIls / price) * (dtSec / SESSION_SECONDS);
         const qty = this.lots(st, expected * this.rng.uniform(0.2, 1.8));
-        this.trade(st, price, qty, now);
+        const inner = st.opened && st.open !== null ? this.intraStepPrints(st, st.last, price, now, dtSec, qty) : 0;
+        this.trade(st, price, Math.max(0, qty - inner), now);
         st.recentQty += qty;
         st.recentTurn += qty * price;
         break;
@@ -552,7 +553,10 @@ export class MarketSimulator {
         const qty = this.lots(st, expected * this.rng.uniform(0, 2));
         st.volume += qty;
         st.turnover += qty * close;
-        if (qty > 0) this.recordBar(st, now, close, qty);
+        // TAL trades all print at the closing price: add them to the closing-auction candle
+        // instead of drawing a row of flat one-price candles.
+        const lastBar = st.intraday[st.intraday.length - 1];
+        if (lastBar && qty > 0) lastBar.v += qty;
         this.rebuildDepth(st);
         break;
       }
@@ -575,6 +579,34 @@ export class MarketSimulator {
 
   // ── Candles ─────────────────────────────────────────────────────────────
 
+  /**
+   * The clock may advance many seconds per step (replay ×30 ≈ 30 s). Print the intermediate trades
+   * along a Brownian bridge from the previous to the new price, so 1-minute candles get realistic
+   * bodies and wicks instead of one-price dashes. Returns the quantity printed.
+   */
+  private intraStepPrints(st: SymState, from: number, to: number, now: number, dtSec: number, qty: number): number {
+    const m = Math.min(12, Math.floor(dtSec / 2.5));
+    if (m < 1 || !(from > 0) || !(to > 0)) return 0;
+    const sigma = st.spec.dailyVol * Math.sqrt(dtSec / SESSION_SECONDS / (m + 1));
+    const walk = [0];
+    for (let i = 1; i <= m + 1; i++) walk.push(walk[i - 1]! + sigma * this.rng.gauss());
+    const end = walk[m + 1]!;
+    const drift = Math.log(to / from);
+    const each = this.lots(st, qty / (m + 2));
+    let printed = 0;
+    for (let i = 1; i <= m; i++) {
+      const f = i / (m + 1);
+      const price = this.px(st, from * Math.exp(walk[i]! - f * end + f * drift));
+      st.high = Math.max(st.high ?? price, price);
+      st.low = Math.min(st.low ?? price, price);
+      st.volume += each;
+      st.turnover += each * price;
+      printed += each;
+      this.recordBar(st, now - dtSec * 1000 * (1 - f), price, each);
+    }
+    return printed;
+  }
+
   private recordBar(st: SymState, now: number, price: number, qty: number): void {
     const t = Math.floor(now / 60_000) * 60_000;
     const last = st.intraday[st.intraday.length - 1];
@@ -585,7 +617,10 @@ export class MarketSimulator {
       last.v += qty;
       return;
     }
-    st.intraday.push({ t, o: price, h: price, l: price, c: price, v: qty });
+    if (last && t < last.t) return; // never rewrite closed candles
+    // Within a session a candle opens where the previous one closed — continuous, gap-free bars
+    const o = last && t - last.t <= 10 * 60_000 ? last.c : price;
+    st.intraday.push({ t, o, h: Math.max(o, price), l: Math.min(o, price), c: price, v: qty });
     if (st.intraday.length > INTRADAY_MAX) st.intraday.splice(0, st.intraday.length - INTRADAY_MAX);
   }
 

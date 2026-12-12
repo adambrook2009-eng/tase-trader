@@ -36,6 +36,25 @@ function setup(start: number, skipClosedPeriods = false) {
   return { clock, feed, oms, phases, alerts, runUntil };
 }
 
+describe('chart candles', () => {
+  it('1-minute candles are continuous with real bodies/wicks even with 30 s steps (replay ×30)', () => {
+    const { runUntil, feed } = setup(istToEpoch('2026-12-07', '09:50'));
+    runUntil(istToEpoch('2026-12-07', '12:00'), 30_000);
+    const from = istToEpoch('2026-12-07', '10:05');
+    for (const sym of ['TEVA', 'LUMI', 'BEZQ', 'SAE']) {
+      const bars = feed.getBars(sym)!.intraday.filter((b) => b.t >= from);
+      expect(bars.length).toBeGreaterThan(100);
+      const flat = bars.filter((b) => b.h === b.l).length;
+      expect(flat / bars.length).toBeLessThan(0.25); // few one-price "dash" candles
+      for (let i = 1; i < bars.length; i++) {
+        if (bars[i]!.t - bars[i - 1]!.t <= 10 * 60_000) expect(bars[i]!.o).toBe(bars[i - 1]!.c); // no gaps
+        expect(bars[i]!.h).toBeGreaterThanOrEqual(Math.max(bars[i]!.o, bars[i]!.c));
+        expect(bars[i]!.l).toBeLessThanOrEqual(Math.min(bars[i]!.o, bars[i]!.c));
+      }
+    }
+  });
+});
+
 describe('opening groups and opening delays', () => {
   it('bonds open at 09:55–09:56, shares (group A) at 09:59–10:00', () => {
     const { runUntil, feed } = setup(istToEpoch('2026-12-07', '09:20'));

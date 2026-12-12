@@ -52,8 +52,12 @@ const INDICATORS: { id: IndicatorId; label: string }[] = [
   { id: 'macd', label: 'MACD (12, 26, 9)' },
 ];
 
-const UP = '#22c55e';
-const DOWN = '#ef4444';
+const UP = '#26a69a';
+const DOWN = '#ef5350';
+const VOL_UP = 'rgba(38,166,154,0.28)';
+const VOL_DOWN = 'rgba(239,83,80,0.28)';
+/** Candles shown when a chart opens (fewer = wider, more readable candles) */
+const INITIAL_BARS = 110;
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const SCROLL_ON = { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: true };
 const SCROLL_DRAWING = { mouseWheel: true, pressedMouseMove: false, horzTouchDrag: false, vertTouchDrag: false };
@@ -178,10 +182,10 @@ export function TradingChart({ instrument, quote, session, request }: Props) {
         fontSize: 11,
         panes: { separatorColor: '#232d42', separatorHoverColor: '#2f3b55', enableResize: true },
       },
-      grid: { vertLines: { color: '#1a2235' }, horzLines: { color: '#1a2235' } },
+      grid: { vertLines: { color: 'rgba(42,52,75,0.35)' }, horzLines: { color: 'rgba(42,52,75,0.55)' } },
       crosshair: { mode: CrosshairMode.Normal, vertLine: { color: '#64748b', labelBackgroundColor: '#334155' }, horzLine: { color: '#64748b', labelBackgroundColor: '#334155' } },
       rightPriceScale: { borderColor: '#232d42' },
-      timeScale: { borderColor: '#232d42', timeVisible: true, secondsVisible: false, rightOffset: 8 },
+      timeScale: { borderColor: '#232d42', timeVisible: true, secondsVisible: false, rightOffset: 8, minBarSpacing: 2 },
     });
     chartRef.current = chart;
     chart.subscribeCrosshairMove((p) => {
@@ -215,10 +219,10 @@ export function TradingChart({ instrument, quote, session, request }: Props) {
 
     const priceFormat = { type: 'price' as const, precision: displayDecimals(instrument), minMove: displayStep(instrument) };
     let main: ISeriesApi<SeriesType>;
-    if (chartType === 'bars') main = chart.addSeries(BarSeries, { upColor: UP, downColor: DOWN, priceFormat });
-    else if (chartType === 'line') main = chart.addSeries(LineSeries, { color: '#60a5fa', lineWidth: 2, priceFormat });
+    if (chartType === 'bars') main = chart.addSeries(BarSeries, { upColor: UP, downColor: DOWN, thinBars: false, priceFormat });
+    else if (chartType === 'line') main = chart.addSeries(LineSeries, { color: '#3b82f6', lineWidth: 2, lineType: 2, lastPriceAnimation: 1, priceFormat });
     else if (chartType === 'area')
-      main = chart.addSeries(AreaSeries, { lineColor: '#60a5fa', topColor: 'rgba(96,165,250,0.35)', bottomColor: 'rgba(96,165,250,0.02)', priceFormat });
+      main = chart.addSeries(AreaSeries, { lineColor: '#3b82f6', lineWidth: 2, lineType: 2, topColor: 'rgba(59,130,246,0.32)', bottomColor: 'rgba(59,130,246,0.01)', lastPriceAnimation: 1, priceFormat });
     else
       main = chart.addSeries(CandlestickSeries, {
         upColor: chartType === 'hollow' ? 'rgba(0,0,0,0)' : UP,
@@ -230,6 +234,8 @@ export function TradingChart({ instrument, quote, session, request }: Props) {
         priceFormat,
       });
     main.attachPrimitive(layer);
+    // Keep the lower part of the pane for the volume histogram, so candles and volume never overlap
+    main.priceScale().applyOptions({ scaleMargins: { top: 0.08, bottom: indicators.includes('volume') ? 0.24 : 0.06 } });
     mainRef.current = main;
     appliedRef.current = { key: '', len: 0, firstT: 0 };
 
@@ -238,7 +244,7 @@ export function TradingChart({ instrument, quote, session, request }: Props) {
       chart.addSeries(LineSeries, { color: c, lineWidth: 1, lineStyle: style, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false, priceFormat });
     if (indicators.includes('volume')) {
       const v = chart.addSeries(HistogramSeries, { priceScaleId: 'vol', priceFormat: { type: 'volume' }, priceLineVisible: false, lastValueVisible: false });
-      v.priceScale().applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
+      v.priceScale().applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
       extra.push(v);
     }
     if (indicators.includes('sma20')) extra.push(overlay('#f59e0b'));
@@ -282,7 +288,7 @@ export function TradingChart({ instrument, quote, session, request }: Props) {
       main.setData(shown.map(toMain));
       if (shown.length) {
         const n = shown.length;
-        chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - 150), to: n + 8 });
+        chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, n - INITIAL_BARS), to: n + 8 });
       }
     } else {
       for (let i = Math.max(0, applied.len - 1); i < shown.length; i++) main.update(toMain(shown[i]!));
@@ -295,7 +301,7 @@ export function TradingChart({ instrument, quote, session, request }: Props) {
     let k = 0;
     const next = () => extraRef.current[k++];
     if (indicators.includes('volume'))
-      next()?.setData(candles.map((b) => ({ time: t(b), value: b.v, color: b.c >= b.o ? 'rgba(34,197,94,0.35)' : 'rgba(239,68,68,0.35)' })));
+      next()?.setData(candles.map((b) => ({ time: t(b), value: b.v, color: b.c >= b.o ? VOL_UP : VOL_DOWN })));
     if (indicators.includes('sma20')) line(next(), sma(closes, 20));
     if (indicators.includes('sma50')) line(next(), sma(closes, 50));
     if (indicators.includes('ema20')) line(next(), ema(closes, 20));

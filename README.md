@@ -263,7 +263,7 @@ See [.env.example](.env.example). The main settings:
 
 ## Tests
 
-`npm test` runs 135 tests:
+`npm test` runs 136 tests:
 
 | File | Covers |
 |---|---|
