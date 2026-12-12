@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import type { FeedInfo, IndexQuote, SessionState } from '../../shared/types';
 import { fmtCountdown, fmtDate, fmtPct, fmtPrice, PHASE_CLASS, PHASE_LABEL, signClass, type PriceUnit } from '../lib/format';
 import type { ConnStatus } from '../lib/useTaseStream';
@@ -9,11 +10,41 @@ interface Props {
   status: ConnStatus;
   unit: PriceUnit;
   onUnit: (u: PriceUnit) => void;
+  /** Real-data mode: real Israel clock instead of the simulator's replay clock and indices */
+  real?: boolean;
 }
 
 const DAY_TYPE_LABEL = { FULL: '', HALF: 'Friday session (TAL ends 13:50)', INTERIM: 'Shortened day (TAL ends 14:30)', CLOSED: '' } as const;
 
-export function TopBar({ session, feed, indices, status, unit, onUnit }: Props) {
+function useIsraelClock(on: boolean) {
+  const [now, setNow] = useState(() => new Date());
+  useEffect(() => {
+    if (!on) return undefined;
+    const iv = setInterval(() => setNow(new Date()), 1000);
+    return () => clearInterval(iv);
+  }, [on]);
+  const f = (o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Jerusalem', ...o }).format(now);
+  return { time: f({ hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }), date: f({ weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }) };
+}
+
+export function TopBar({ session, feed, indices, status, unit, onUnit, real = false }: Props) {
+  const clock = useIsraelClock(real);
+  if (real)
+    return (
+      <header className="topbar">
+        <div className="brand">
+          <span className="logo">◆</span> TASE<span className="muted">·</span>Trader
+        </div>
+        <div className="clock" title="Israel time (Asia/Jerusalem)">
+          <div className="clock-time">{clock.time} <span className="muted small">IST</span></div>
+          <div className="muted small">{clock.date} · TASE trades Mon–Fri</div>
+        </div>
+        <div className="indices" />
+        <div className="conn">
+          <span className="pill pill-live" title="Real TASE market data from TradingView widgets (delayed)">REAL DATA · delayed</span>
+        </div>
+      </header>
+    );
   return (
     <header className="topbar">
       <div className="brand">

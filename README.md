@@ -26,7 +26,9 @@ Candles come from the server (`getBars` message): 1-minute bars for the last 3 d
 
 ## Real market data (free, no registration)
 
-The **Real market · TASE live data** tab and the **Real chart / Technicals / Company** tabs above the chart show real TASE data, delayed. It comes from TradingView's free embed widgets, which the browser loads directly from TradingView. The app does not copy, store or redistribute this data, and the simulator does not use it. The tab includes:
+The **Trading** screen opens in **Real TASE data** mode (toggle *Data: Real TASE data / Simulator + paper trading*). In that mode every number on the screen is real and delayed: a list of all 99 modelled stocks to pick from, the selected stock's real quote, an interactive chart with TradingView's own drawing tools and indicators, technical rating, company profile and financials, and a quote board with price, change, %, open, high, low and previous close for every TA-35 and TA-90 stock plus indices and the shekel. The top bar shows the real Israel clock. Paper trading (order ticket, portfolio, blotter) is in Simulator mode, because the widgets are view-only.
+
+The **Market overview** tab and the **Real chart / Technicals / Company** tabs above the chart show real TASE data, delayed. It comes from TradingView's free embed widgets, which the browser loads directly from TradingView. The app does not copy, store or redistribute this data, and the simulator does not use it. The tab includes:
 
 - a ticker tape of TA-35, TA-125, TA-90, USD/ILS, EUR/ILS and the largest stocks;
 - a screener of every TASE stock, with presets (largest, most active, gainers, losers, high dividend, overbought and oversold) and column sets (performance, valuation, dividends, margins, income, balance sheet, oscillators, moving averages);

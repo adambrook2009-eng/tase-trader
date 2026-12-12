@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Blotter } from './components/Blotter';
 import { InstrumentPanel } from './components/InstrumentPanel';
 import { LiveMarket } from './components/live/LiveMarket';
+import { RealTrading } from './components/live/RealTrading';
 import { OrderTicket } from './components/OrderTicket';
 import { Toasts, type Toast } from './components/Toasts';
 import { TopBar } from './components/TopBar';
@@ -50,6 +51,24 @@ export function App() {
       /* storage unavailable */
     }
   };
+
+  // Trading-screen data mode: REAL (delayed TASE data via widgets, default) or SIM (paper trading on the simulator)
+  const [dataMode, setDataMode] = useState<'real' | 'sim'>(() => {
+    try {
+      return localStorage.getItem('dataMode') === 'sim' ? 'sim' : 'real';
+    } catch {
+      return 'real';
+    }
+  });
+  const changeDataMode = (m: 'real' | 'sim') => {
+    setDataMode(m);
+    try {
+      localStorage.setItem('dataMode', m);
+    } catch {
+      /* storage unavailable */
+    }
+  };
+  const realScreen = view === 'live' || dataMode === 'real';
 
   useEffect(() => {
     if (state.instruments.length && !state.instruments.some((i) => i.symbol === selected)) setSelected(state.instruments[0]!.symbol);
@@ -104,26 +123,42 @@ export function App() {
 
   return (
     <div className="app">
-      <TopBar session={state.session} feed={state.feed} indices={state.indices} status={state.status} unit={unit} onUnit={changeUnit} />
-      {state.status !== 'open' && (
+      <TopBar session={state.session} feed={state.feed} indices={state.indices} status={state.status} unit={unit} onUnit={changeUnit} real={realScreen} />
+      {!realScreen && state.status !== 'open' && (
         <div className="conn-banner">{state.status === 'connecting' ? 'Connecting to market stream…' : 'Disconnected — reconnecting…'}</div>
       )}
       <nav className="view-nav">
         <button className={`tab ${view === 'trade' ? 'active' : ''}`} onClick={() => changeView('trade')}>
-          Trading (simulator)
+          Trading
         </button>
         <button className={`tab ${view === 'live' ? 'active' : ''}`} onClick={() => changeView('live')}>
-          Real market · TASE live data
+          Market overview
         </button>
+        {view === 'trade' && (
+          <div className="data-toggle">
+            <span className="muted tiny">Data:</span>
+            <div className="chips">
+              <button className={`chip real ${dataMode === 'real' ? 'active' : ''}`} onClick={() => changeDataMode('real')} title="Real TASE prices, charts and % (delayed)">
+                ● Real TASE data
+              </button>
+              <button className={`chip ${dataMode === 'sim' ? 'active' : ''}`} onClick={() => changeDataMode('sim')} title="Exchange simulator with paper trading">
+                Simulator + paper trading
+              </button>
+            </div>
+          </div>
+        )}
       </nav>
       {view === 'live' ? (
         <LiveMarket
           known={(s) => state.instruments.some((i) => i.symbol === s)}
           onTrade={(s) => {
             setSelected(s);
+            changeDataMode('sim');
             changeView('trade');
           }}
         />
+      ) : dataMode === 'real' ? (
+        <RealTrading instruments={state.instruments} selected={selected} onSelect={setSelected} onSimulator={() => changeDataMode('sim')} />
       ) : (
       <main className="layout">
         <Watchlist instruments={state.instruments} quotes={state.quotes} perf={perf} selected={selected} onSelect={setSelected} />
@@ -157,13 +192,16 @@ export function App() {
       </main>
       )}
       <footer className="footer muted tiny">
-        {__STANDALONE__ ? 'Standalone demo — the exchange simulator runs entirely in your browser; reloading resets the account. ' : ''}
-        {state.feed?.connection === 'SIMULATED'
+        {__STANDALONE__ && !realScreen ? 'Standalone demo — the exchange simulator runs entirely in your browser; reloading resets the account. ' : ''}
+        {realScreen
+          ? 'Real TASE market data (delayed, view-only) provided by TradingView free widgets. Paper trading runs on the exchange simulator. '
+          : ''}
+        {!realScreen && state.feed?.connection === 'SIMULATED'
           ? 'SIMULATED market data — starts from TASE closing prices of 4 Dec 2026, then moves synthetically; not real-time TASE quotes. Trading rules follow the official TASE timetable, volatility safeguard and TA-35 circuit breakers. '
           : ''}
         Tax figures are estimates, not tax advice. · {state.feed?.brokerName}
       </footer>
-      <Toasts toasts={toasts} onDismiss={dismiss} />
+      <Toasts toasts={realScreen ? localToasts : toasts} onDismiss={dismiss} />
     </div>
   );
 }
